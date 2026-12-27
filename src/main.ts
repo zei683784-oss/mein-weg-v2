@@ -1,64 +1,62 @@
 import './styles/main.css';
+import { Engine } from './core/Engine';
+import { EventBus } from './core/EventBus';
+import { GameLoop } from './core/GameLoop';
+import { SceneManager } from './core/SceneManager';
+import { StateStore } from './core/StateStore';
+import { BootTestScene } from './scenes/BootTestScene';
+import { PerfOverlay } from './ui/PerfOverlay';
 
-function renderBootShell(root: HTMLElement): void {
-  const card = document.createElement('main');
-  card.className = 'boot-card';
-
-  const header = document.createElement('div');
-  header.className = 'boot-header';
-
-  const title = document.createElement('h1');
-  title.className = 'boot-title';
-  const titleBdi = document.createElement('bdi');
-  titleBdi.textContent = 'Mein Weg: Ausbildung V2';
-  title.appendChild(titleBdi);
-
-  const badge = document.createElement('span');
-  badge.className = 'boot-badge';
-  const badgeBdi = document.createElement('bdi');
-  badgeBdi.textContent = 'Step 0.1';
-  badge.appendChild(badgeBdi);
-
-  header.append(title, badge);
-
-  const desc = document.createElement('p');
-  desc.className = 'boot-desc';
-  desc.innerHTML =
-    'تم إعداد البنية التحتية والنشر التلقائي بنجاح. هذا التحقق يؤكد عمل الاتجاه العربي (<bdi>RTL</bdi>)، عزل المصطلحات اللاتينية (<bdi>bdi</bdi>)، وحواف الأمان (<bdi>safe-area-inset</bdi>) على الهاتف.';
-
-  const chips = document.createElement('div');
-  chips.className = 'boot-chips';
-
-  const items: { label: string; accent?: boolean }[] = [
-    { label: '280 €', accent: true },
-    { label: 'WG' },
-    { label: 'DHL' },
-    { label: 'SCHUFA' },
-    { label: 'Probezeit' },
-    { label: 'Tagesbericht' },
-  ];
-
-  for (const item of items) {
-    const chip = document.createElement('span');
-    chip.className = item.accent ? 'chip chip-accent' : 'chip';
-    const bdi = document.createElement('bdi');
-    bdi.textContent = item.label;
-    chip.appendChild(bdi);
-    chips.appendChild(chip);
+function bootstrap(): void {
+  const appRoot = document.getElementById('app');
+  if (!appRoot) {
+    throw new Error('Missing #app mount element');
   }
 
-  const nextNote = document.createElement('p');
-  nextNote.className = 'boot-desc';
-  nextNote.innerHTML =
-    'الخطوة التالية بعد تأكيدك: <bdi>Step 0.2</bdi> — محرك <bdi>WebGLRenderer</bdi> الواحد، حلقة <bdi>GameLoop</bdi>، ومشهد الاختبار مع لوحة الأداء.';
+  const viewportLayer = document.createElement('div');
+  viewportLayer.className = 'viewport-layer';
+  appRoot.appendChild(viewportLayer);
 
-  card.append(header, desc, chips, nextNote);
-  root.replaceChildren(card);
+  const eventBus = new EventBus();
+  const stateStore = new StateStore();
+  const engine = new Engine(viewportLayer);
+  const sceneManager = new SceneManager(engine, eventBus, stateStore);
+  const perfOverlay = new PerfOverlay(appRoot, eventBus, stateStore);
+
+  sceneManager.register('boot', () => new BootTestScene());
+  engine.setResizeHandler((width, height) => {
+    sceneManager.resize(width, height);
+  });
+
+  const gameLoop = new GameLoop(eventBus, {
+    onUpdate: (dtSeconds) => {
+      sceneManager.update(dtSeconds);
+    },
+    onPerfSample: (fps) => {
+      const renderStats = sceneManager.getRenderStats();
+      eventBus.emit('perf:stats', {
+        fps,
+        drawCalls: renderStats.drawCalls,
+        triangles: renderStats.triangles,
+      });
+    },
+  });
+
+  eventBus.emit('scene:request', { sceneId: 'boot' });
+  gameLoop.start();
+
+  window.addEventListener(
+    'pagehide',
+    () => {
+      gameLoop.dispose();
+      perfOverlay.dispose();
+      sceneManager.dispose();
+      engine.dispose();
+      eventBus.clear();
+      stateStore.clearListeners();
+    },
+    { once: true },
+  );
 }
 
-const appRoot = document.getElementById('app');
-if (!appRoot) {
-  throw new Error('Missing #app mount element');
-}
-
-renderBootShell(appRoot);
+bootstrap();
