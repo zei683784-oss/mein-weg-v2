@@ -131,8 +131,8 @@ export class WgRoomScene extends BaseScene {
   }
 
   private computeWorkbenchFocusPose(): void {
-    const pos = this.workbenchFocusPose.position.set(0.64, 1.08, -1.02);
-    const target = new Vector3(0.64, 0.9, -1.78);
+    const pos = this.workbenchFocusPose.position.set(0.72, 1.12, -0.94);
+    const target = new Vector3(0.72, 0.9, -1.76);
     const lookHelper = new PerspectiveCamera();
     lookHelper.position.copy(pos);
     lookHelper.lookAt(target);
@@ -145,6 +145,11 @@ export class WgRoomScene extends BaseScene {
 
   private enterFocus(target: FocusTarget): void {
     if (this.focusPhase !== 'explore') {
+      return;
+    }
+
+    if (target === 'workbench' && !this.stateStore.getState().story.nebenjobUnlocked) {
+      this.eventBus.emit('hud:toast', { message: 'لا توجد زبائن بعد' });
       return;
     }
 

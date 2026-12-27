@@ -1,8 +1,10 @@
 import { INITIAL_GAME_CONFIG, type SceneId } from '../data/constants';
 import {
+  buildSpareTrayOptions,
   INITIAL_REPAIR_JOB,
   type RepairJobTemplate,
   type RepairPartId,
+  type SparePartOption,
 } from '../data/repairCatalog';
 
 /**
@@ -14,7 +16,22 @@ export interface GameSettingsState {
   readonly showPerfOverlay: boolean;
 }
 
-export type RepairStatus = 'pending' | 'completed';
+export interface StoryFlagsState {
+  /**
+   * Temporary default `true` until Betrieb / first Ausbildung day is implemented.
+   * When `false`, Nebenjob PC & spare parts are hidden and workbench gives no jobs.
+   */
+  readonly nebenjobUnlocked: boolean;
+}
+
+export type RepairPhase =
+  | 'cover_closed'
+  | 'cover_open'
+  | 'part_removed'
+  | 'part_installed'
+  | 'cover_closed_after'
+  | 'boot_success'
+  | 'paid';
 
 export interface RepairJobState {
   readonly jobId: string;
@@ -23,13 +40,29 @@ export interface RepairJobState {
   readonly deviceLabel: string;
   readonly symptomHint: string;
   readonly faultyPart: RepairPartId;
+  readonly requiredSpec: string;
+  readonly wrongSpec: string;
   readonly rewardEur: number;
-  readonly coverOpen: boolean;
+  readonly phase: RepairPhase;
   readonly inspectedPart: RepairPartId | null;
-  readonly removedPart: RepairPartId | null;
+  readonly selectedSpareIndex: number | null;
   readonly installedPart: RepairPartId | null;
-  readonly powerTested: boolean;
-  readonly status: RepairStatus;
+  readonly installedSpec: string | null;
+  readonly spareOptions: readonly SparePartOption[];
+}
+
+export interface CompletedRepairRecord {
+  readonly jobId: string;
+  readonly customerName: string;
+  readonly sourceLabel: string;
+  readonly faultyPart: RepairPartId;
+  readonly rewardEur: number;
+}
+
+export interface DailyLogState {
+  readonly repairsCompleted: number;
+  readonly totalEarningsEur: number;
+  readonly completedJobs: readonly CompletedRepairRecord[];
 }
 
 export interface GameState {
@@ -39,6 +72,10 @@ export interface GameState {
   readonly energy: number;
   readonly activeScene: SceneId;
   readonly repairsCompleted: number;
+  readonly nextRepairSerial: number;
+  readonly paidJobIds: readonly string[];
+  readonly dailyLog: DailyLogState;
+  readonly story: StoryFlagsState;
   readonly activeRepair: RepairJobState | null;
   readonly settings: GameSettingsState;
 }
@@ -53,13 +90,19 @@ export function createRepairJobState(template: RepairJobTemplate): RepairJobStat
     deviceLabel: template.deviceLabel,
     symptomHint: template.symptomHint,
     faultyPart: template.faultyPart,
+    requiredSpec: template.requiredSpec,
+    wrongSpec: template.wrongSpec,
     rewardEur: template.rewardEur,
-    coverOpen: false,
+    phase: 'cover_closed',
     inspectedPart: null,
-    removedPart: null,
+    selectedSpareIndex: null,
     installedPart: null,
-    powerTested: false,
-    status: 'pending',
+    installedSpec: null,
+    spareOptions: buildSpareTrayOptions(
+      template.faultyPart,
+      template.requiredSpec,
+      template.wrongSpec,
+    ),
   };
 }
 
@@ -71,6 +114,16 @@ export function createInitialGameState(): GameState {
     energy: INITIAL_GAME_CONFIG.startingEnergy,
     activeScene: 'wg-room',
     repairsCompleted: 0,
+    nextRepairSerial: 2,
+    paidJobIds: [],
+    dailyLog: {
+      repairsCompleted: 0,
+      totalEarningsEur: 0,
+      completedJobs: [],
+    },
+    story: {
+      nebenjobUnlocked: true,
+    },
     activeRepair: createRepairJobState(INITIAL_REPAIR_JOB),
     settings: {
       lookSensitivity: INITIAL_GAME_CONFIG.defaultLookSensitivity,
@@ -83,7 +136,10 @@ function cloneRepair(repair: RepairJobState | null): RepairJobState | null {
   if (!repair) {
     return null;
   }
-  return { ...repair };
+  return {
+    ...repair,
+    spareOptions: repair.spareOptions.map((item) => ({ ...item })),
+  };
 }
 
 function cloneState(state: GameState): GameState {
@@ -94,6 +150,16 @@ function cloneState(state: GameState): GameState {
     energy: state.energy,
     activeScene: state.activeScene,
     repairsCompleted: state.repairsCompleted,
+    nextRepairSerial: state.nextRepairSerial,
+    paidJobIds: [...state.paidJobIds],
+    dailyLog: {
+      repairsCompleted: state.dailyLog.repairsCompleted,
+      totalEarningsEur: state.dailyLog.totalEarningsEur,
+      completedJobs: state.dailyLog.completedJobs.map((record) => ({ ...record })),
+    },
+    story: {
+      nebenjobUnlocked: state.story.nebenjobUnlocked,
+    },
     activeRepair: cloneRepair(state.activeRepair),
     settings: {
       lookSensitivity: state.settings.lookSensitivity,
@@ -135,10 +201,25 @@ export class StateStore {
     }));
   }
 
-  public setActiveRepair(repair: RepairJobState | null): void {
+  public setNebenjobUnlocked(unlocked: boolean): void {
+    if (this.state.story.nebenjobUnlocked === unlocked) {
+      return;
+    }
+
+    this.update((current) => ({
+      ...current,
+      story: {
+        ...current.story,
+        nebenjobUnlocked: unlocked,
+      },
+    }));
+  }
+
+  public setActiveRepair(repair: RepairJobState | null, nextSerial?: number): void {
     this.update((current) => ({
       ...current,
       activeRepair: cloneRepair(repair),
+      nextRepairSerial: nextSerial ?? current.nextRepairSerial,
     }));
   }
 
@@ -151,6 +232,48 @@ export class StateStore {
       ...current,
       activeRepair: current.activeRepair ? updater(current.activeRepair) : null,
     }));
+  }
+
+  /**
+   * Idempotent payout settlement (0-Button Money rule).
+   * Pays out ONLY when job matches activeRepair, phase === 'boot_success', and jobId is unpaid.
+   */
+  public settleRepairPayout(jobId: string): boolean {
+    const job = this.state.activeRepair;
+    if (job?.jobId !== jobId || job.phase !== 'boot_success') {
+      return false;
+    }
+    if (this.state.paidJobIds.includes(jobId)) {
+      return false;
+    }
+
+    const record: CompletedRepairRecord = {
+      jobId: job.jobId,
+      customerName: job.customerName,
+      sourceLabel: job.sourceLabel,
+      faultyPart: job.faultyPart,
+      rewardEur: job.rewardEur,
+    };
+
+    this.update((current) => ({
+      ...current,
+      moneyEur: current.moneyEur + job.rewardEur,
+      repairsCompleted: current.repairsCompleted + 1,
+      paidJobIds: [...current.paidJobIds, job.jobId],
+      dailyLog: {
+        repairsCompleted: current.dailyLog.repairsCompleted + 1,
+        totalEarningsEur: current.dailyLog.totalEarningsEur + job.rewardEur,
+        completedJobs: [...current.dailyLog.completedJobs, record],
+      },
+      activeRepair: current.activeRepair
+        ? {
+            ...current.activeRepair,
+            phase: 'paid',
+          }
+        : null,
+    }));
+
+    return true;
   }
 
   public setPerfOverlayVisible(visible: boolean): void {

@@ -15,12 +15,13 @@ function isDebugModeEnabled(): boolean {
 
 /**
  * Unified DOM HUD (RTL Arabic + <bdi> isolation, safe-area-inset aware, zero backdrop-filter).
- * Hosts status pills, PerfOverlay, sensitivity popover, contextual interact button,
- * Focus Back button, Nebenjob customer card (workbench Focus), part inspect hint,
- * temporary laptop overlay, toast feedback, center crosshair, and ?debug=1 reset button.
+ * Hosts status pills, PerfOverlay, sensitivity popover, compact expandable Nebenjob chip,
+ * part inspect hint, flying € payout feedback, Focus Back button, laptop overlay, toast,
+ * crosshair, and ?debug=1 test controls.
  */
 export class HudRoot {
   private readonly root: HTMLDivElement;
+  private readonly moneyPill: HTMLDivElement;
   private readonly moneyValue: HTMLElement;
   private readonly dayValue: HTMLElement;
   private readonly timeValue: HTMLElement;
@@ -34,13 +35,17 @@ export class HudRoot {
   private readonly interactButton: HTMLButtonElement;
   private readonly backButton: HTMLButtonElement;
   private readonly debugResetButton: HTMLButtonElement | null;
-  private readonly jobCard: HTMLElement;
+  private readonly debugStoryButton: HTMLButtonElement | null;
+  private readonly jobChip: HTMLButtonElement;
+  private readonly jobChipSummary: HTMLSpanElement;
+  private readonly jobChipDetails: HTMLDivElement;
   private readonly jobCustomerValue: HTMLElement;
   private readonly jobSourceValue: HTMLElement;
-  private readonly jobSymptomValue: HTMLElement;
   private readonly jobRewardValue: HTMLElement;
+  private readonly jobSymptomValue: HTMLElement;
   private readonly jobStepHint: HTMLElement;
   private readonly partHintChip: HTMLDivElement;
+  private readonly payoutFxLayer: HTMLDivElement;
   private readonly laptopOverlay: HTMLElement;
   private readonly laptopMoneyValue: HTMLElement;
   private readonly laptopDayValue: HTMLElement;
@@ -55,8 +60,12 @@ export class HudRoot {
 
   private toastTimerId: number | null = null;
   private partHintTimerId: number | null = null;
+  private moneyPulseTimerId: number | null = null;
+  private fxCleanupTimerId: number | null = null;
   private currentFocus: FocusTarget | null = null;
   private currentTarget: InteractTarget | null = null;
+  private jobChipExpanded = false;
+  private lastKnownMoneyEur: number;
 
   public constructor(
     mountTarget: HTMLElement,
@@ -65,6 +74,7 @@ export class HudRoot {
   ) {
     this.eventBus = eventBus;
     this.stateStore = stateStore;
+    this.lastKnownMoneyEur = stateStore.getState().moneyEur;
 
     this.root = document.createElement('div');
     this.root.className = 'hud-overlay';
@@ -75,10 +85,10 @@ export class HudRoot {
     const statusGroup = document.createElement('div');
     statusGroup.className = 'hud-status-group';
 
-    const moneyPill = document.createElement('div');
-    moneyPill.className = 'hud-pill hud-pill-money';
+    this.moneyPill = document.createElement('div');
+    this.moneyPill.className = 'hud-pill hud-pill-money';
     this.moneyValue = document.createElement('bdi');
-    moneyPill.appendChild(this.moneyValue);
+    this.moneyPill.appendChild(this.moneyValue);
 
     const dayPill = document.createElement('div');
     dayPill.className = 'hud-pill';
@@ -93,9 +103,9 @@ export class HudRoot {
 
     this.stageBadge = document.createElement('div');
     this.stageBadge.className = 'hud-pill hud-pill-muted';
-    this.stageBadge.innerHTML = '<bdi>Step 1.4a</bdi>';
+    this.stageBadge.innerHTML = '<bdi>Step 1.4b</bdi>';
 
-    statusGroup.append(moneyPill, dayPill, timePill, this.stageBadge);
+    statusGroup.append(this.moneyPill, dayPill, timePill, this.stageBadge);
 
     const controlsGroup = document.createElement('div');
     controlsGroup.className = 'hud-controls-group';
@@ -161,57 +171,67 @@ export class HudRoot {
     perfHost.className = 'hud-perf-host';
     this.perfOverlay = new PerfOverlay(perfHost, eventBus, stateStore);
 
-    // Compact Nebenjob customer card shown on workbench Focus (does not cover PC tower).
-    this.jobCard = document.createElement('aside');
-    this.jobCard.className = 'job-card';
-    this.jobCard.setAttribute('aria-label', 'بطاقة مهمة شغل جانبي');
-    this.jobCard.hidden = true;
+    // Compact expandable Nebenjob chip (max ~30% width in landscape; tap to expand/collapse)
+    this.jobChip = document.createElement('button');
+    this.jobChip.type = 'button';
+    this.jobChip.className = 'job-chip';
+    this.jobChip.setAttribute('data-hud-interactive', 'true');
+    this.jobChip.setAttribute('aria-expanded', 'false');
+    this.jobChip.hidden = true;
+    this.jobChip.addEventListener('click', this.handleJobChipToggle);
 
-    const jobTitle = document.createElement('div');
-    jobTitle.className = 'job-card-title';
-    jobTitle.innerHTML = 'شغل جانبي (<bdi>Nebenjob</bdi>)';
+    this.jobChipSummary = document.createElement('span');
+    this.jobChipSummary.className = 'job-chip-summary';
 
-    const customerLine = document.createElement('div');
-    customerLine.className = 'job-card-line';
-    customerLine.append('الزبون: ');
     this.jobCustomerValue = document.createElement('bdi');
-    customerLine.appendChild(this.jobCustomerValue);
-    customerLine.append(' · ');
     this.jobSourceValue = document.createElement('bdi');
-    customerLine.appendChild(this.jobSourceValue);
-
-    const symptomLine = document.createElement('div');
-    symptomLine.className = 'job-card-symptom';
-    this.jobSymptomValue = document.createElement('span');
-    symptomLine.appendChild(this.jobSymptomValue);
-
-    const rewardLine = document.createElement('div');
-    rewardLine.className = 'job-card-reward';
-    rewardLine.append('الأجر المتوقع: ');
     this.jobRewardValue = document.createElement('bdi');
-    rewardLine.appendChild(this.jobRewardValue);
+    this.jobRewardValue.className = 'job-chip-reward';
+
+    const dot1 = document.createElement('span');
+    dot1.textContent = ' · ';
+    const dot2 = document.createElement('span');
+    dot2.textContent = ' · ';
+    this.jobChipSummary.append(
+      this.jobCustomerValue,
+      dot1,
+      this.jobSourceValue,
+      dot2,
+      this.jobRewardValue,
+    );
+
+    this.jobChipDetails = document.createElement('div');
+    this.jobChipDetails.className = 'job-chip-details';
+    this.jobChipDetails.hidden = true;
+
+    const jobTag = document.createElement('div');
+    jobTag.className = 'job-card-title';
+    jobTag.innerHTML = 'شغل جانبي (<bdi>Nebenjob</bdi>)';
+
+    this.jobSymptomValue = document.createElement('div');
+    this.jobSymptomValue.className = 'job-card-symptom';
 
     this.jobStepHint = document.createElement('div');
     this.jobStepHint.className = 'job-card-step';
 
-    this.jobCard.append(
-      jobTitle,
-      customerLine,
-      symptomLine,
-      rewardLine,
-      this.jobStepHint,
-    );
+    this.jobChipDetails.append(jobTag, this.jobSymptomValue, this.jobStepHint);
+    this.jobChip.append(this.jobChipSummary, this.jobChipDetails);
 
     const rightStack = document.createElement('div');
     rightStack.className = 'hud-right-stack';
-    rightStack.append(this.settingsPopover, this.jobCard);
+    rightStack.append(this.settingsPopover, this.jobChip);
 
     subRow.append(perfHost, rightStack);
 
-    // Part inspection hint chip (Arabic + <bdi>)
+    // Part / spare inspection hint chip (Arabic + <bdi>)
     this.partHintChip = document.createElement('div');
     this.partHintChip.className = 'part-hint-chip';
     this.partHintChip.hidden = true;
+
+    // Lightweight CSS layer for flying € payout feedback
+    this.payoutFxLayer = document.createElement('div');
+    this.payoutFxLayer.className = 'payout-fx-layer';
+    this.payoutFxLayer.setAttribute('aria-hidden', 'true');
 
     // Temporary crisp Arabic overlay centered above the 3D laptop screen in Focus mode.
     this.laptopOverlay = document.createElement('section');
@@ -246,12 +266,10 @@ export class HudRoot {
 
     this.laptopOverlay.append(laptopHeader, laptopGrid, laptopNote);
 
-    // Toast notification banner for non-focus interactions and repair feedback.
     this.toastBanner = document.createElement('div');
     this.toastBanner.className = 'hud-toast';
     this.toastBanner.hidden = true;
 
-    // Contextual bottom-center interact button, Focus back button, and optional ?debug=1 reset.
     const bottomDock = document.createElement('div');
     bottomDock.className = 'hud-bottom-dock';
 
@@ -280,12 +298,19 @@ export class HudRoot {
       this.debugResetButton.textContent = 'إعادة المهمة';
       this.debugResetButton.hidden = true;
       this.debugResetButton.addEventListener('click', this.handleDebugResetClick);
-      bottomDock.appendChild(this.debugResetButton);
+
+      this.debugStoryButton = document.createElement('button');
+      this.debugStoryButton.type = 'button';
+      this.debugStoryButton.className = 'hud-action-btn hud-debug-story-btn';
+      this.debugStoryButton.setAttribute('data-hud-interactive', 'true');
+      this.debugStoryButton.addEventListener('click', this.handleDebugStoryClick);
+
+      bottomDock.append(this.debugResetButton, this.debugStoryButton);
     } else {
       this.debugResetButton = null;
+      this.debugStoryButton = null;
     }
 
-    // Subtle center crosshair dot for raycast aiming.
     this.reticle = document.createElement('div');
     this.reticle.className = 'hud-reticle';
     this.reticle.setAttribute('aria-hidden', 'true');
@@ -294,6 +319,7 @@ export class HudRoot {
       topBar,
       subRow,
       this.partHintChip,
+      this.payoutFxLayer,
       this.laptopOverlay,
       this.toastBanner,
       bottomDock,
@@ -308,6 +334,7 @@ export class HudRoot {
     this.syncFullscreenLabel();
 
     this.syncRepairCard(this.stateStore.getState().activeRepair);
+    this.syncDebugStoryLabel(this.stateStore.getState().story.nebenjobUnlocked);
 
     this.unsubs.push(
       this.stateStore.select(
@@ -316,6 +343,10 @@ export class HudRoot {
           const text = `${String(money)} €`;
           this.moneyValue.textContent = text;
           this.laptopMoneyValue.textContent = text;
+          if (money > this.lastKnownMoneyEur) {
+            this.triggerPayoutCelebration();
+          }
+          this.lastKnownMoneyEur = money;
         },
       ),
       this.stateStore.select(
@@ -332,6 +363,12 @@ export class HudRoot {
           const clock = formatClockMinutes(minutes);
           this.timeValue.textContent = clock;
           this.laptopTimeValue.textContent = clock;
+        },
+      ),
+      this.stateStore.select(
+        (state) => state.story.nebenjobUnlocked,
+        (unlocked) => {
+          this.syncDebugStoryLabel(unlocked);
         },
       ),
       this.stateStore.select(
@@ -360,6 +397,11 @@ export class HudRoot {
       }),
       this.eventBus.on('focus:changed', ({ target }) => {
         this.currentFocus = target;
+        if (target !== 'workbench') {
+          this.jobChipExpanded = false;
+          this.jobChipDetails.hidden = true;
+          this.jobChip.setAttribute('aria-expanded', 'false');
+        }
         this.syncInteractionUi();
       }),
       this.eventBus.on('hud:toast', ({ message }) => {
@@ -389,28 +431,52 @@ export class HudRoot {
     return { card, value };
   }
 
+  private syncDebugStoryLabel(unlocked: boolean): void {
+    if (!this.debugStoryButton) {
+      return;
+    }
+    this.debugStoryButton.textContent = unlocked ? 'الجانب: مفتوح' : 'الجانب: مغلق';
+  }
+
   private syncRepairCard(job: RepairJobState | null): void {
     if (!job) {
       this.jobCustomerValue.textContent = '—';
       this.jobSourceValue.textContent = '—';
-      this.jobSymptomValue.textContent = '';
       this.jobRewardValue.textContent = '—';
+      this.jobSymptomValue.textContent = '';
       this.jobStepHint.textContent = '';
       return;
     }
 
     this.jobCustomerValue.textContent = job.customerName;
     this.jobSourceValue.textContent = job.sourceLabel;
-    this.jobSymptomValue.textContent = job.symptomHint;
     this.jobRewardValue.textContent = `${String(job.rewardEur)} €`;
+    this.jobSymptomValue.textContent = `${job.deviceLabel} — ${job.symptomHint}`;
 
-    if (!job.coverOpen) {
-      this.jobStepHint.textContent = 'المس الغطاء الجانبي لفتحه';
-    } else if (!job.removedPart) {
-      this.jobStepHint.textContent = 'المس قطعة لفحصها • اسحب أو اضغط مطوّلاً لفك العاطلة';
-    } else {
-      this.jobStepHint.innerHTML =
-        'تم فك القطعة العاطلة على بساط <bdi>ESD</bdi> (التركيب في <bdi>1.4b</bdi>)';
+    switch (job.phase) {
+      case 'cover_closed':
+        this.jobStepHint.textContent = 'المس الغطاء الجانبي لفتحه';
+        break;
+      case 'cover_open':
+        this.jobStepHint.textContent =
+          'المس قطعة لفحص مواصفتها • اسحب أو اضغط مطوّلاً لفك العاطلة';
+        break;
+      case 'part_removed':
+        this.jobStepHint.textContent =
+          job.selectedSpareIndex === null
+            ? 'اختر البديل الصحيح من الصندوق على اليمين'
+            : 'المس المكان المضيء داخل الكيس للتركيب';
+        break;
+      case 'part_installed':
+        this.jobStepHint.textContent = 'أغلق الغطاء الجانبي بلمسة';
+        break;
+      case 'cover_closed_after':
+        this.jobStepHint.textContent = 'اضغط زر التشغيل أعلى الكيس للاختبار';
+        break;
+      case 'boot_success':
+      case 'paid':
+        this.jobStepHint.textContent = 'تم الإقلاع واستلام الأجر!';
+        break;
     }
   }
 
@@ -428,7 +494,10 @@ export class HudRoot {
     if (this.debugResetButton) {
       this.debugResetButton.hidden = !inWorkbench;
     }
-    this.jobCard.hidden = !inWorkbench;
+    if (this.debugStoryButton) {
+      this.debugStoryButton.hidden = inFocus && !inWorkbench;
+    }
+    this.jobChip.hidden = !inWorkbench;
     this.laptopOverlay.hidden = this.currentFocus !== 'laptop';
 
     if (!inWorkbench) {
@@ -444,6 +513,48 @@ export class HudRoot {
     this.interactButton.textContent = this.currentTarget.label;
   }
 
+  private triggerPayoutCelebration(): void {
+    if (this.moneyPulseTimerId !== null) {
+      window.clearTimeout(this.moneyPulseTimerId);
+    }
+    this.moneyPill.classList.remove('hud-money-pulse');
+    window.requestAnimationFrame(() => {
+      this.moneyPill.classList.add('hud-money-pulse');
+    });
+    this.moneyPulseTimerId = window.setTimeout(() => {
+      this.moneyPill.classList.remove('hud-money-pulse');
+      this.moneyPulseTimerId = null;
+    }, 900);
+
+    if (this.fxCleanupTimerId !== null) {
+      window.clearTimeout(this.fxCleanupTimerId);
+    }
+    this.payoutFxLayer.replaceChildren();
+
+    const targetRect = this.moneyPill.getBoundingClientRect();
+    const targetX = targetRect.left + targetRect.width / 2;
+    const targetY = targetRect.top + targetRect.height / 2;
+
+    for (let i = 0; i < 5; i += 1) {
+      const coin = document.createElement('span');
+      coin.className = 'flying-euro';
+      coin.textContent = '€';
+      const startX = window.innerWidth * 0.5 + (i - 2) * 28;
+      const startY = window.innerHeight * 0.54 + (i % 2) * 14;
+      coin.style.setProperty('--sx', `${String(startX)}px`);
+      coin.style.setProperty('--sy', `${String(startY)}px`);
+      coin.style.setProperty('--dx', `${String(targetX - startX)}px`);
+      coin.style.setProperty('--dy', `${String(targetY - startY)}px`);
+      coin.style.animationDelay = `${String(i * 65)}ms`;
+      this.payoutFxLayer.appendChild(coin);
+    }
+
+    this.fxCleanupTimerId = window.setTimeout(() => {
+      this.payoutFxLayer.replaceChildren();
+      this.fxCleanupTimerId = null;
+    }, 1150);
+  }
+
   private showPartHint(label: string): void {
     if (this.partHintTimerId !== null) {
       window.clearTimeout(this.partHintTimerId);
@@ -455,7 +566,7 @@ export class HudRoot {
     this.partHintTimerId = window.setTimeout(() => {
       this.partHintChip.hidden = true;
       this.partHintTimerId = null;
-    }, 3000);
+    }, 3200);
   }
 
   private showToast(message: string): void {
@@ -469,7 +580,7 @@ export class HudRoot {
     this.toastTimerId = window.setTimeout(() => {
       this.toastBanner.hidden = true;
       this.toastTimerId = null;
-    }, 2400);
+    }, 2500);
   }
 
   private syncFullscreenLabel(): void {
@@ -494,6 +605,12 @@ export class HudRoot {
       });
     }
   }
+
+  private readonly handleJobChipToggle = (): void => {
+    this.jobChipExpanded = !this.jobChipExpanded;
+    this.jobChipDetails.hidden = !this.jobChipExpanded;
+    this.jobChip.setAttribute('aria-expanded', String(this.jobChipExpanded));
+  };
 
   private readonly handleSettingsToggle = (): void => {
     this.settingsPopover.hidden = !this.settingsPopover.hidden;
@@ -526,6 +643,10 @@ export class HudRoot {
     this.eventBus.emit('repair:reset');
   };
 
+  private readonly handleDebugStoryClick = (): void => {
+    this.eventBus.emit('story:toggleNebenjob');
+  };
+
   public dispose(): void {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
@@ -535,7 +656,16 @@ export class HudRoot {
       window.clearTimeout(this.partHintTimerId);
       this.partHintTimerId = null;
     }
+    if (this.moneyPulseTimerId !== null) {
+      window.clearTimeout(this.moneyPulseTimerId);
+      this.moneyPulseTimerId = null;
+    }
+    if (this.fxCleanupTimerId !== null) {
+      window.clearTimeout(this.fxCleanupTimerId);
+      this.fxCleanupTimerId = null;
+    }
 
+    this.jobChip.removeEventListener('click', this.handleJobChipToggle);
     this.settingsButton.removeEventListener('click', this.handleSettingsToggle);
     this.perfToggleButton.removeEventListener('click', this.handlePerfToggle);
     this.fullscreenButton.removeEventListener('click', this.handleFullscreenClick);
@@ -543,6 +673,7 @@ export class HudRoot {
     this.interactButton.removeEventListener('click', this.handleInteractClick);
     this.backButton.removeEventListener('click', this.handleBackClick);
     this.debugResetButton?.removeEventListener('click', this.handleDebugResetClick);
+    this.debugStoryButton?.removeEventListener('click', this.handleDebugStoryClick);
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
     this.perfOverlay.dispose();
     for (const unsub of this.unsubs) {

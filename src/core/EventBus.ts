@@ -12,7 +12,14 @@ export type InteractableId =
 
 export type FocusTarget = 'workbench' | 'laptop';
 
-export type RepairFailReason = 'cover_closed' | 'healthy_part' | 'wrong_part';
+export type RepairFailReason =
+  | 'cover_closed'
+  | 'healthy_part'
+  | 'wrong_part'
+  | 'wrong_spec'
+  | 'out_of_order'
+  | 'no_spare_selected'
+  | 'story_locked';
 
 export interface InteractTarget {
   readonly id: InteractableId;
@@ -46,6 +53,9 @@ export interface EventMap {
   'repair:toggleCover': undefined;
   'repair:inspectPart': { readonly part: RepairPartId };
   'repair:removePart': { readonly part: RepairPartId };
+  'repair:selectSpare': { readonly spareIndex: number };
+  'repair:installPart': { readonly part: RepairPartId };
+  'repair:powerOn': undefined;
   'repair:partRemoved': { readonly part: RepairPartId };
   'repair:partInstalled': { readonly part: RepairPartId };
   'repair:completed': { readonly jobId: string; readonly rewardEur: number };
@@ -55,6 +65,7 @@ export interface EventMap {
   };
   'repair:reset': undefined;
   'repair:hint': { readonly label: string; readonly part: RepairPartId };
+  'story:toggleNebenjob': undefined;
 }
 
 type EventKey = keyof EventMap;
