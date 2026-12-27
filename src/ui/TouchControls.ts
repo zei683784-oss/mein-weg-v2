@@ -6,12 +6,13 @@ const JOYSTICK_MAX_RADIUS = 46;
 const JOYSTICK_DEAD_ZONE = 0.12;
 const JOYSTICK_BASE_SIZE = 104;
 const JOYSTICK_KNOB_SIZE = 44;
+const FOCUS_PULL_DRAG_PX = 24;
 
 /**
- * PUBG-style multi-touch input layer using Pointer Events with independent pointerId tracking:
- * - Left physical half: Floating Joystick (appears at touch origin, hides on release)
- * - Right physical half: Drag-to-Look with sensitivity from StateStore
- * Writes exclusively to InputManager; resets immediately on cancel/leave/background.
+ * Multi-touch pointer layer writing exclusively into InputManager:
+ * - In 'explore' mode: PUBG-style floating joystick (left) + drag-to-look (right).
+ * - In 'focus' mode: forwards single-pointer tap, drag-pull, and press-and-hold gestures
+ *   so 3D scenes and systems never listen to Pointer Events directly.
  */
 export class TouchControls {
   private readonly surface: HTMLDivElement;
@@ -28,6 +29,10 @@ export class TouchControls {
   private lastLookX = 0;
   private lastLookY = 0;
   private lookSensitivity: number;
+
+  private focusPointerId: number | null = null;
+  private focusStartX = 0;
+  private focusStartY = 0;
 
   public constructor(
     mountTarget: HTMLElement,
@@ -56,8 +61,8 @@ export class TouchControls {
     this.surface.addEventListener('pointerdown', this.handlePointerDown);
     this.surface.addEventListener('pointermove', this.handlePointerMove);
     this.surface.addEventListener('pointerup', this.handlePointerEnd);
-    this.surface.addEventListener('pointercancel', this.handlePointerEnd);
-    this.surface.addEventListener('lostpointercapture', this.handlePointerEnd);
+    this.surface.addEventListener('pointercancel', this.handlePointerCancel);
+    this.surface.addEventListener('lostpointercapture', this.handlePointerCancel);
     this.surface.addEventListener('contextmenu', this.handleContextMenu);
 
     this.unsubs.push(
@@ -75,10 +80,8 @@ export class TouchControls {
       eventBus.on('input:reset', () => {
         this.resetAllPointers();
       }),
-      eventBus.on('input:mode', ({ mode }) => {
-        if (mode !== 'explore') {
-          this.resetAllPointers();
-        }
+      eventBus.on('input:mode', () => {
+        this.resetAllPointers();
       }),
     );
   }
@@ -88,12 +91,6 @@ export class TouchControls {
   };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    // Ignore touch input entirely while in Focus mode.
-    if (this.input.getMode() !== 'explore') {
-      return;
-    }
-
-    // Ignore touches that originate on HUD interactive controls.
     if (
       event.target instanceof Element &&
       event.target.closest('button, input, [data-hud-interactive]')
@@ -101,12 +98,28 @@ export class TouchControls {
       return;
     }
 
-    // Only react to primary mouse button or any touch/pen pointer.
     if (event.pointerType === 'mouse' && event.button !== 0) {
       return;
     }
 
     const rect = this.surface.getBoundingClientRect();
+
+    // Focus mode: route single pointer gestures through InputManager only.
+    if (this.input.getMode() === 'focus') {
+      if (this.focusPointerId !== null) {
+        return;
+      }
+      event.preventDefault();
+      this.focusPointerId = event.pointerId;
+      this.focusStartX = event.clientX;
+      this.focusStartY = event.clientY;
+      this.capturePointer(event.pointerId);
+      const ndcX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ndcY = -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      this.input.beginFocusPointer(ndcX, ndcY);
+      return;
+    }
+
     const isPhysicalLeftHalf = event.clientX < rect.left + rect.width / 2;
 
     if (isPhysicalLeftHalf && this.movePointerId === null) {
@@ -130,6 +143,18 @@ export class TouchControls {
   };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (event.pointerId === this.focusPointerId) {
+      event.preventDefault();
+      const dist = Math.hypot(
+        event.clientX - this.focusStartX,
+        event.clientY - this.focusStartY,
+      );
+      if (dist >= FOCUS_PULL_DRAG_PX) {
+        this.input.triggerFocusPull();
+      }
+      return;
+    }
+
     if (event.pointerId === this.movePointerId) {
       event.preventDefault();
       const rawDx = event.clientX - this.moveOriginX;
@@ -152,11 +177,9 @@ export class TouchControls {
         return;
       }
 
-      // Rescale past dead zone so movement ramps smoothly from 0 to 1.
       const scaledMag = (normDist - JOYSTICK_DEAD_ZONE) / (1 - JOYSTICK_DEAD_ZONE);
       const dirX = dist > 0 ? rawDx / dist : 0;
       const dirY = dist > 0 ? rawDy / dist : 0;
-      // Invert Y: dragging upward produces positive forward movement.
       this.input.setMove(dirX * scaledMag, -dirY * scaledMag);
       return;
     }
@@ -173,6 +196,15 @@ export class TouchControls {
   };
 
   private readonly handlePointerEnd = (event: PointerEvent): void => {
+    if (event.pointerId === this.focusPointerId) {
+      const rect = this.surface.getBoundingClientRect();
+      const ndcX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ndcY = -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+      this.focusPointerId = null;
+      this.input.endFocusPointer(ndcX, ndcY);
+      return;
+    }
+
     if (event.pointerId === this.movePointerId) {
       this.movePointerId = null;
       this.hideJoystick();
@@ -183,6 +215,16 @@ export class TouchControls {
     if (event.pointerId === this.lookPointerId) {
       this.lookPointerId = null;
     }
+  };
+
+  private readonly handlePointerCancel = (event: PointerEvent): void => {
+    if (event.pointerId === this.focusPointerId) {
+      this.focusPointerId = null;
+      this.input.cancelFocusPointer();
+      return;
+    }
+
+    this.handlePointerEnd(event);
   };
 
   private capturePointer(pointerId: number): void {
@@ -219,6 +261,7 @@ export class TouchControls {
   private resetAllPointers(): void {
     this.movePointerId = null;
     this.lookPointerId = null;
+    this.focusPointerId = null;
     this.hideJoystick();
     this.input.resetAll();
   }
@@ -228,8 +271,8 @@ export class TouchControls {
     this.surface.removeEventListener('pointerdown', this.handlePointerDown);
     this.surface.removeEventListener('pointermove', this.handlePointerMove);
     this.surface.removeEventListener('pointerup', this.handlePointerEnd);
-    this.surface.removeEventListener('pointercancel', this.handlePointerEnd);
-    this.surface.removeEventListener('lostpointercapture', this.handlePointerEnd);
+    this.surface.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.surface.removeEventListener('lostpointercapture', this.handlePointerCancel);
     this.surface.removeEventListener('contextmenu', this.handleContextMenu);
 
     for (const unsub of this.unsubs) {

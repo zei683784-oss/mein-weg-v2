@@ -1,4 +1,5 @@
 import type { SceneId } from '../data/constants';
+import type { RepairPartId } from '../data/repairCatalog';
 
 export type InputMode = 'explore' | 'focus';
 
@@ -10,6 +11,8 @@ export type InteractableId =
   | 'interact_laptop';
 
 export type FocusTarget = 'workbench' | 'laptop';
+
+export type RepairFailReason = 'cover_closed' | 'healthy_part' | 'wrong_part';
 
 export interface InteractTarget {
   readonly id: InteractableId;
@@ -40,6 +43,18 @@ export interface EventMap {
   'bed:interact': undefined;
   'door:interact': undefined;
   'hud:toast': { readonly message: string };
+  'repair:toggleCover': undefined;
+  'repair:inspectPart': { readonly part: RepairPartId };
+  'repair:removePart': { readonly part: RepairPartId };
+  'repair:partRemoved': { readonly part: RepairPartId };
+  'repair:partInstalled': { readonly part: RepairPartId };
+  'repair:completed': { readonly jobId: string; readonly rewardEur: number };
+  'repair:failedAttempt': {
+    readonly reason: RepairFailReason;
+    readonly part: RepairPartId;
+  };
+  'repair:reset': undefined;
+  'repair:hint': { readonly label: string; readonly part: RepairPartId };
 }
 
 type EventKey = keyof EventMap;

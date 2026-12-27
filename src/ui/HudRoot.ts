@@ -1,5 +1,5 @@
 import type { EventBus, FocusTarget, InteractTarget } from '../core/EventBus';
-import type { StateStore } from '../core/StateStore';
+import type { RepairJobState, StateStore } from '../core/StateStore';
 import { PerfOverlay } from './PerfOverlay';
 
 function formatClockMinutes(totalMinutes: number): string {
@@ -9,10 +9,15 @@ function formatClockMinutes(totalMinutes: number): string {
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
+function isDebugModeEnabled(): boolean {
+  return new URLSearchParams(window.location.search).get('debug') === '1';
+}
+
 /**
  * Unified DOM HUD (RTL Arabic + <bdi> isolation, safe-area-inset aware, zero backdrop-filter).
  * Hosts status pills, PerfOverlay, sensitivity popover, contextual interact button,
- * Focus Back button, temporary laptop overlay, toast feedback, and center crosshair.
+ * Focus Back button, Nebenjob customer card (workbench Focus), part inspect hint,
+ * temporary laptop overlay, toast feedback, center crosshair, and ?debug=1 reset button.
  */
 export class HudRoot {
   private readonly root: HTMLDivElement;
@@ -28,6 +33,14 @@ export class HudRoot {
   private readonly sensitivityValue: HTMLElement;
   private readonly interactButton: HTMLButtonElement;
   private readonly backButton: HTMLButtonElement;
+  private readonly debugResetButton: HTMLButtonElement | null;
+  private readonly jobCard: HTMLElement;
+  private readonly jobCustomerValue: HTMLElement;
+  private readonly jobSourceValue: HTMLElement;
+  private readonly jobSymptomValue: HTMLElement;
+  private readonly jobRewardValue: HTMLElement;
+  private readonly jobStepHint: HTMLElement;
+  private readonly partHintChip: HTMLDivElement;
   private readonly laptopOverlay: HTMLElement;
   private readonly laptopMoneyValue: HTMLElement;
   private readonly laptopDayValue: HTMLElement;
@@ -41,6 +54,7 @@ export class HudRoot {
   private readonly onFullscreenChangeBound: () => void;
 
   private toastTimerId: number | null = null;
+  private partHintTimerId: number | null = null;
   private currentFocus: FocusTarget | null = null;
   private currentTarget: InteractTarget | null = null;
 
@@ -79,7 +93,7 @@ export class HudRoot {
 
     this.stageBadge = document.createElement('div');
     this.stageBadge.className = 'hud-pill hud-pill-muted';
-    this.stageBadge.innerHTML = '<bdi>Step 1.3</bdi>';
+    this.stageBadge.innerHTML = '<bdi>Step 1.4a</bdi>';
 
     statusGroup.append(moneyPill, dayPill, timePill, this.stageBadge);
 
@@ -147,7 +161,57 @@ export class HudRoot {
     perfHost.className = 'hud-perf-host';
     this.perfOverlay = new PerfOverlay(perfHost, eventBus, stateStore);
 
-    subRow.append(perfHost, this.settingsPopover);
+    // Compact Nebenjob customer card shown on workbench Focus (does not cover PC tower).
+    this.jobCard = document.createElement('aside');
+    this.jobCard.className = 'job-card';
+    this.jobCard.setAttribute('aria-label', 'بطاقة مهمة شغل جانبي');
+    this.jobCard.hidden = true;
+
+    const jobTitle = document.createElement('div');
+    jobTitle.className = 'job-card-title';
+    jobTitle.innerHTML = 'شغل جانبي (<bdi>Nebenjob</bdi>)';
+
+    const customerLine = document.createElement('div');
+    customerLine.className = 'job-card-line';
+    customerLine.append('الزبون: ');
+    this.jobCustomerValue = document.createElement('bdi');
+    customerLine.appendChild(this.jobCustomerValue);
+    customerLine.append(' · ');
+    this.jobSourceValue = document.createElement('bdi');
+    customerLine.appendChild(this.jobSourceValue);
+
+    const symptomLine = document.createElement('div');
+    symptomLine.className = 'job-card-symptom';
+    this.jobSymptomValue = document.createElement('span');
+    symptomLine.appendChild(this.jobSymptomValue);
+
+    const rewardLine = document.createElement('div');
+    rewardLine.className = 'job-card-reward';
+    rewardLine.append('الأجر المتوقع: ');
+    this.jobRewardValue = document.createElement('bdi');
+    rewardLine.appendChild(this.jobRewardValue);
+
+    this.jobStepHint = document.createElement('div');
+    this.jobStepHint.className = 'job-card-step';
+
+    this.jobCard.append(
+      jobTitle,
+      customerLine,
+      symptomLine,
+      rewardLine,
+      this.jobStepHint,
+    );
+
+    const rightStack = document.createElement('div');
+    rightStack.className = 'hud-right-stack';
+    rightStack.append(this.settingsPopover, this.jobCard);
+
+    subRow.append(perfHost, rightStack);
+
+    // Part inspection hint chip (Arabic + <bdi>)
+    this.partHintChip = document.createElement('div');
+    this.partHintChip.className = 'part-hint-chip';
+    this.partHintChip.hidden = true;
 
     // Temporary crisp Arabic overlay centered above the 3D laptop screen in Focus mode.
     this.laptopOverlay = document.createElement('section');
@@ -182,12 +246,12 @@ export class HudRoot {
 
     this.laptopOverlay.append(laptopHeader, laptopGrid, laptopNote);
 
-    // Toast notification banner for non-focus interactions (bed / door).
+    // Toast notification banner for non-focus interactions and repair feedback.
     this.toastBanner = document.createElement('div');
     this.toastBanner.className = 'hud-toast';
     this.toastBanner.hidden = true;
 
-    // Contextual bottom-center interact button & Focus back button.
+    // Contextual bottom-center interact button, Focus back button, and optional ?debug=1 reset.
     const bottomDock = document.createElement('div');
     bottomDock.className = 'hud-bottom-dock';
 
@@ -208,6 +272,19 @@ export class HudRoot {
 
     bottomDock.append(this.interactButton, this.backButton);
 
+    if (isDebugModeEnabled()) {
+      this.debugResetButton = document.createElement('button');
+      this.debugResetButton.type = 'button';
+      this.debugResetButton.className = 'hud-action-btn hud-debug-btn';
+      this.debugResetButton.setAttribute('data-hud-interactive', 'true');
+      this.debugResetButton.textContent = 'إعادة المهمة';
+      this.debugResetButton.hidden = true;
+      this.debugResetButton.addEventListener('click', this.handleDebugResetClick);
+      bottomDock.appendChild(this.debugResetButton);
+    } else {
+      this.debugResetButton = null;
+    }
+
     // Subtle center crosshair dot for raycast aiming.
     this.reticle = document.createElement('div');
     this.reticle.className = 'hud-reticle';
@@ -216,6 +293,7 @@ export class HudRoot {
     this.root.append(
       topBar,
       subRow,
+      this.partHintChip,
       this.laptopOverlay,
       this.toastBanner,
       bottomDock,
@@ -228,6 +306,8 @@ export class HudRoot {
     };
     document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
     this.syncFullscreenLabel();
+
+    this.syncRepairCard(this.stateStore.getState().activeRepair);
 
     this.unsubs.push(
       this.stateStore.select(
@@ -268,6 +348,9 @@ export class HudRoot {
           this.sensitivityValue.textContent = uiVal.toFixed(1);
         },
       ),
+      this.stateStore.subscribe((next) => {
+        this.syncRepairCard(next.activeRepair);
+      }),
       this.eventBus.on('fullscreen:toggle', () => {
         this.toggleFullscreen();
       }),
@@ -281,6 +364,9 @@ export class HudRoot {
       }),
       this.eventBus.on('hud:toast', ({ message }) => {
         this.showToast(message);
+      }),
+      this.eventBus.on('repair:hint', ({ label }) => {
+        this.showPartHint(label);
       }),
     );
   }
@@ -303,8 +389,34 @@ export class HudRoot {
     return { card, value };
   }
 
+  private syncRepairCard(job: RepairJobState | null): void {
+    if (!job) {
+      this.jobCustomerValue.textContent = '—';
+      this.jobSourceValue.textContent = '—';
+      this.jobSymptomValue.textContent = '';
+      this.jobRewardValue.textContent = '—';
+      this.jobStepHint.textContent = '';
+      return;
+    }
+
+    this.jobCustomerValue.textContent = job.customerName;
+    this.jobSourceValue.textContent = job.sourceLabel;
+    this.jobSymptomValue.textContent = job.symptomHint;
+    this.jobRewardValue.textContent = `${String(job.rewardEur)} €`;
+
+    if (!job.coverOpen) {
+      this.jobStepHint.textContent = 'المس الغطاء الجانبي لفتحه';
+    } else if (!job.removedPart) {
+      this.jobStepHint.textContent = 'المس قطعة لفحصها • اسحب أو اضغط مطوّلاً لفك العاطلة';
+    } else {
+      this.jobStepHint.innerHTML =
+        'تم فك القطعة العاطلة على بساط <bdi>ESD</bdi> (التركيب في <bdi>1.4b</bdi>)';
+    }
+  }
+
   private syncInteractionUi(): void {
     const inFocus = this.currentFocus !== null;
+    const inWorkbench = this.currentFocus === 'workbench';
 
     this.reticle.hidden = inFocus;
     this.reticle.classList.toggle(
@@ -313,7 +425,15 @@ export class HudRoot {
     );
 
     this.backButton.hidden = !inFocus;
+    if (this.debugResetButton) {
+      this.debugResetButton.hidden = !inWorkbench;
+    }
+    this.jobCard.hidden = !inWorkbench;
     this.laptopOverlay.hidden = this.currentFocus !== 'laptop';
+
+    if (!inWorkbench) {
+      this.partHintChip.hidden = true;
+    }
 
     if (inFocus || !this.currentTarget) {
       this.interactButton.hidden = true;
@@ -322,6 +442,20 @@ export class HudRoot {
 
     this.interactButton.hidden = false;
     this.interactButton.textContent = this.currentTarget.label;
+  }
+
+  private showPartHint(label: string): void {
+    if (this.partHintTimerId !== null) {
+      window.clearTimeout(this.partHintTimerId);
+    }
+
+    this.partHintChip.textContent = label;
+    this.partHintChip.hidden = false;
+
+    this.partHintTimerId = window.setTimeout(() => {
+      this.partHintChip.hidden = true;
+      this.partHintTimerId = null;
+    }, 3000);
   }
 
   private showToast(message: string): void {
@@ -388,10 +522,18 @@ export class HudRoot {
     this.eventBus.emit('focus:exit');
   };
 
+  private readonly handleDebugResetClick = (): void => {
+    this.eventBus.emit('repair:reset');
+  };
+
   public dispose(): void {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
       this.toastTimerId = null;
+    }
+    if (this.partHintTimerId !== null) {
+      window.clearTimeout(this.partHintTimerId);
+      this.partHintTimerId = null;
     }
 
     this.settingsButton.removeEventListener('click', this.handleSettingsToggle);
@@ -400,6 +542,7 @@ export class HudRoot {
     this.sensitivityInput.removeEventListener('input', this.handleSensitivityInput);
     this.interactButton.removeEventListener('click', this.handleInteractClick);
     this.backButton.removeEventListener('click', this.handleBackClick);
+    this.debugResetButton?.removeEventListener('click', this.handleDebugResetClick);
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
     this.perfOverlay.dispose();
     for (const unsub of this.unsubs) {

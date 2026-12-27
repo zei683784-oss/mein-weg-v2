@@ -21,11 +21,13 @@ import {
 } from 'three';
 import type { EventBus, FocusTarget } from '../core/EventBus';
 import type { InputManager } from '../core/InputManager';
+import type { StateStore } from '../core/StateStore';
 import type { SceneId } from '../data/constants';
 import { InteractionSystem } from '../systems/InteractionSystem';
 import { PlayerController } from '../systems/PlayerController';
 import { BaseScene } from './BaseScene';
 import { ColorGeometryBatch } from './geometryBatch';
+import { PcWorkbenchRig } from './PcWorkbenchRig';
 import { WG_ROOM as ROOM, WG_WINDOW_OPENING as WINDOW_OPENING } from './wgRoomLayout';
 import {
   createClockTexture,
@@ -50,8 +52,8 @@ const FOCUS_POS_EPSILON_SQ = 0.0001;
 const FOCUS_ROT_EPSILON = 0.002;
 
 /**
- * Step 1.1–1.3 German WG student room built exclusively from primitives and procedural textures.
- * Static geometry is batched per material to keep draw calls well under 60.
+ * Step 1.1–1.4a German WG student room built exclusively from primitives and procedural textures.
+ * Static geometry is batched per material to keep draw calls well under 65.
  * Interactive anchors are kept as independent named Groups registered with InteractionSystem:
  * interact_door, interact_bed, interact_workbench, interact_pc_slot, interact_laptop.
  */
@@ -60,6 +62,8 @@ export class WgRoomScene extends BaseScene {
   public readonly camera: PerspectiveCamera;
 
   private readonly eventBus: EventBus;
+  private readonly inputManager: InputManager;
+  private readonly stateStore: StateStore;
   private readonly staticMatte = new ColorGeometryBatch();
   private readonly staticMetal = new ColorGeometryBatch();
   private readonly staticEmissive = new ColorGeometryBatch();
@@ -81,16 +85,24 @@ export class WgRoomScene extends BaseScene {
   };
 
   private focusPhase: FocusPhase = 'explore';
+  private activeFocusTarget: FocusTarget | null = null;
   private activeFocusPose: CameraPose | null = null;
 
   private matteMat!: MeshStandardMaterial;
   private metalMat!: MeshStandardMaterial;
   private emissiveMat!: MeshStandardMaterial;
+  private pcRig: PcWorkbenchRig | null = null;
 
-  public constructor(inputManager: InputManager, eventBus: EventBus) {
+  public constructor(
+    inputManager: InputManager,
+    eventBus: EventBus,
+    stateStore: StateStore,
+  ) {
     super(new Scene());
 
     this.eventBus = eventBus;
+    this.inputManager = inputManager;
+    this.stateStore = stateStore;
     this.scene.background = new Color('#c9d9ea');
 
     this.camera = new PerspectiveCamera(62, 16 / 9, 0.08, 40);
@@ -119,8 +131,8 @@ export class WgRoomScene extends BaseScene {
   }
 
   private computeWorkbenchFocusPose(): void {
-    const pos = this.workbenchFocusPose.position.set(0.68, 1.32, -1.08);
-    const target = new Vector3(0.68, 0.78, -1.72);
+    const pos = this.workbenchFocusPose.position.set(0.64, 1.08, -1.02);
+    const target = new Vector3(0.64, 0.9, -1.78);
     const lookHelper = new PerspectiveCamera();
     lookHelper.position.copy(pos);
     lookHelper.lookAt(target);
@@ -139,6 +151,7 @@ export class WgRoomScene extends BaseScene {
     this.savedExplorePose.position.copy(this.camera.position);
     this.savedExplorePose.quaternion.copy(this.camera.quaternion);
 
+    this.activeFocusTarget = target;
     this.activeFocusPose =
       target === 'laptop' ? this.laptopFocusPose : this.workbenchFocusPose;
     this.focusPhase = 'entering';
@@ -153,6 +166,7 @@ export class WgRoomScene extends BaseScene {
     }
 
     this.focusPhase = 'exiting';
+    this.activeFocusTarget = null;
     this.eventBus.emit('focus:changed', { target: null });
   }
 
@@ -1209,50 +1223,24 @@ export class WgRoomScene extends BaseScene {
     esdMat.receiveShadow = true;
     slotGroup.add(esdMat);
 
-    // Subtle open ATX tray rail brackets signaling where the PC tower sits in Step 1.4
-    const trayBatch = new ColorGeometryBatch();
-    trayBatch.addBox({ size: [0.42, 0.012, 0.22], pos: [0, 0.012, 0], color: '#334155' });
-    trayBatch.addBox({
-      size: [0.05, 0.022, 0.02],
-      pos: [-0.24, 0.011, -0.14],
-      color: '#38bdf8',
-    });
-    trayBatch.addBox({
-      size: [0.05, 0.022, 0.02],
-      pos: [0.24, 0.011, -0.14],
-      color: '#38bdf8',
-    });
-    trayBatch.addBox({
-      size: [0.05, 0.022, 0.02],
-      pos: [-0.24, 0.011, 0.14],
-      color: '#38bdf8',
-    });
-    trayBatch.addBox({
-      size: [0.05, 0.022, 0.02],
-      pos: [0.24, 0.011, 0.14],
-      color: '#38bdf8',
-    });
-
-    const trayMetalMat = this.cloneTrackedMaterial(this.metalMat);
-    const slotMeshes: Mesh[] = [esdMat];
-    const trayMesh = trayBatch.buildMesh(
-      'interact_pc_slot_brackets',
-      trayMetalMat,
+    this.pcRig = new PcWorkbenchRig(
       this.tracker,
-      true,
-      true,
+      this.camera,
+      this.eventBus,
+      this.stateStore,
+      this.matteMat,
+      this.metalMat,
     );
-    if (trayMesh) {
-      slotGroup.add(trayMesh);
-      slotMeshes.push(trayMesh);
-    }
+    slotGroup.add(this.pcRig.group);
+
+    const slotMeshes: Mesh[] = [esdMat, ...this.pcRig.exploreRaycastMeshes];
 
     this.scene.add(slotGroup);
     this.interactionSystem.register(
       'interact_pc_slot',
       'منصة صيانة PC',
       slotMeshes,
-      [matMaterial, trayMetalMat],
+      [matMaterial],
       () => {
         this.enterFocus('workbench');
       },
@@ -1376,6 +1364,7 @@ export class WgRoomScene extends BaseScene {
 
   public enter(): void {
     this.focusPhase = 'explore';
+    this.activeFocusTarget = null;
     this.activeFocusPose = null;
     this.playerController.resetPose();
     this.eventBus.emit('input:mode', { mode: 'explore' });
@@ -1383,6 +1372,10 @@ export class WgRoomScene extends BaseScene {
   }
 
   public update(dtSeconds: number): void {
+    const inWorkbenchFocus =
+      this.activeFocusTarget === 'workbench' && this.focusPhase === 'focused';
+    this.pcRig?.update(dtSeconds, inWorkbenchFocus, this.inputManager);
+
     if (this.focusPhase === 'explore') {
       this.playerController.update(dtSeconds);
       this.interactionSystem.update();
@@ -1431,12 +1424,15 @@ export class WgRoomScene extends BaseScene {
 
   public exit(): void {
     this.focusPhase = 'explore';
+    this.activeFocusTarget = null;
     this.activeFocusPose = null;
     this.eventBus.emit('focus:changed', { target: null });
     this.eventBus.emit('input:mode', { mode: 'explore' });
   }
 
   public override dispose(): void {
+    this.pcRig?.dispose();
+    this.pcRig = null;
     this.interactionSystem.dispose();
     for (const unsub of this.unsubs) {
       unsub();

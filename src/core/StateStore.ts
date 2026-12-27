@@ -1,4 +1,9 @@
 import { INITIAL_GAME_CONFIG, type SceneId } from '../data/constants';
+import {
+  INITIAL_REPAIR_JOB,
+  type RepairJobTemplate,
+  type RepairPartId,
+} from '../data/repairCatalog';
 
 /**
  * Pure JSON-serializable application state (Single Source of Truth).
@@ -9,6 +14,24 @@ export interface GameSettingsState {
   readonly showPerfOverlay: boolean;
 }
 
+export type RepairStatus = 'pending' | 'completed';
+
+export interface RepairJobState {
+  readonly jobId: string;
+  readonly customerName: string;
+  readonly sourceLabel: string;
+  readonly deviceLabel: string;
+  readonly symptomHint: string;
+  readonly faultyPart: RepairPartId;
+  readonly rewardEur: number;
+  readonly coverOpen: boolean;
+  readonly inspectedPart: RepairPartId | null;
+  readonly removedPart: RepairPartId | null;
+  readonly installedPart: RepairPartId | null;
+  readonly powerTested: boolean;
+  readonly status: RepairStatus;
+}
+
 export interface GameState {
   readonly moneyEur: number;
   readonly day: number;
@@ -16,10 +39,29 @@ export interface GameState {
   readonly energy: number;
   readonly activeScene: SceneId;
   readonly repairsCompleted: number;
+  readonly activeRepair: RepairJobState | null;
   readonly settings: GameSettingsState;
 }
 
 type StateListener = (next: GameState, prev: GameState) => void;
+
+export function createRepairJobState(template: RepairJobTemplate): RepairJobState {
+  return {
+    jobId: template.jobId,
+    customerName: template.customerName,
+    sourceLabel: template.sourceLabel,
+    deviceLabel: template.deviceLabel,
+    symptomHint: template.symptomHint,
+    faultyPart: template.faultyPart,
+    rewardEur: template.rewardEur,
+    coverOpen: false,
+    inspectedPart: null,
+    removedPart: null,
+    installedPart: null,
+    powerTested: false,
+    status: 'pending',
+  };
+}
 
 export function createInitialGameState(): GameState {
   return {
@@ -29,11 +71,19 @@ export function createInitialGameState(): GameState {
     energy: INITIAL_GAME_CONFIG.startingEnergy,
     activeScene: 'wg-room',
     repairsCompleted: 0,
+    activeRepair: createRepairJobState(INITIAL_REPAIR_JOB),
     settings: {
       lookSensitivity: INITIAL_GAME_CONFIG.defaultLookSensitivity,
       showPerfOverlay: INITIAL_GAME_CONFIG.defaultShowPerfOverlay,
     },
   };
+}
+
+function cloneRepair(repair: RepairJobState | null): RepairJobState | null {
+  if (!repair) {
+    return null;
+  }
+  return { ...repair };
 }
 
 function cloneState(state: GameState): GameState {
@@ -44,6 +94,7 @@ function cloneState(state: GameState): GameState {
     energy: state.energy,
     activeScene: state.activeScene,
     repairsCompleted: state.repairsCompleted,
+    activeRepair: cloneRepair(state.activeRepair),
     settings: {
       lookSensitivity: state.settings.lookSensitivity,
       showPerfOverlay: state.settings.showPerfOverlay,
@@ -81,6 +132,24 @@ export class StateStore {
     this.update((current) => ({
       ...current,
       activeScene: sceneId,
+    }));
+  }
+
+  public setActiveRepair(repair: RepairJobState | null): void {
+    this.update((current) => ({
+      ...current,
+      activeRepair: cloneRepair(repair),
+    }));
+  }
+
+  public updateActiveRepair(updater: (current: RepairJobState) => RepairJobState): void {
+    if (!this.state.activeRepair) {
+      return;
+    }
+
+    this.update((current) => ({
+      ...current,
+      activeRepair: current.activeRepair ? updater(current.activeRepair) : null,
     }));
   }
 
