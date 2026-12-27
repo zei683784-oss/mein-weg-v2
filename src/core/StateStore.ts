@@ -27,7 +27,7 @@ export function createInitialGameState(): GameState {
     day: INITIAL_GAME_CONFIG.startingDay,
     timeMinutes: INITIAL_GAME_CONFIG.startingTimeMinutes,
     energy: INITIAL_GAME_CONFIG.startingEnergy,
-    activeScene: 'boot',
+    activeScene: 'wg-room',
     repairsCompleted: 0,
     settings: {
       lookSensitivity: INITIAL_GAME_CONFIG.defaultLookSensitivity,

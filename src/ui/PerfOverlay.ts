@@ -52,7 +52,7 @@ export class PerfOverlay {
 
     const badge = document.createElement('div');
     badge.className = 'hud-stage-badge';
-    badge.innerHTML = 'اختبار المحرك — <bdi>Step 0.2</bdi>';
+    badge.innerHTML = 'غرفة <bdi>WG</bdi> — <bdi>Step 1.1</bdi>';
 
     topBar.append(badge, controlsGroup);
 

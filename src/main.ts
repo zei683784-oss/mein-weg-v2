@@ -5,6 +5,7 @@ import { GameLoop } from './core/GameLoop';
 import { SceneManager } from './core/SceneManager';
 import { StateStore } from './core/StateStore';
 import { BootTestScene } from './scenes/BootTestScene';
+import { WgRoomScene } from './scenes/WgRoomScene';
 import { PerfOverlay } from './ui/PerfOverlay';
 
 function bootstrap(): void {
@@ -24,6 +25,7 @@ function bootstrap(): void {
   const perfOverlay = new PerfOverlay(appRoot, eventBus, stateStore);
 
   sceneManager.register('boot', () => new BootTestScene());
+  sceneManager.register('wg-room', () => new WgRoomScene());
   engine.setResizeHandler((width, height) => {
     sceneManager.resize(width, height);
   });
@@ -42,7 +44,7 @@ function bootstrap(): void {
     },
   });
 
-  eventBus.emit('scene:request', { sceneId: 'boot' });
+  eventBus.emit('scene:request', { sceneId: 'wg-room' });
   gameLoop.start();
 
   window.addEventListener(
