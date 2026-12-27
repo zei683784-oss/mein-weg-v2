@@ -1,5 +1,9 @@
 import type { EventBus } from '../core/EventBus';
-import { createRepairJobState, type StateStore } from '../core/StateStore';
+import {
+  createRepairJobState,
+  type RepairJobState,
+  type StateStore,
+} from '../core/StateStore';
 import {
   generateNextRepairJob,
   REPAIR_PARTS,
@@ -7,6 +11,84 @@ import {
 } from '../data/repairCatalog';
 
 const CLEAR_PAID_TABLE_DELAY_MS = 1800;
+
+export interface RepairPhaseEligibility {
+  readonly cover: boolean;
+  readonly internalParts: boolean;
+  readonly spares: boolean;
+  readonly installGuide: boolean;
+  readonly powerButton: boolean;
+}
+
+/**
+ * Single Source of Truth deriving which 3D touch targets are raycast-eligible
+ * strictly from the current job state.
+ */
+export function getRepairPhaseEligibility(
+  job: RepairJobState | null,
+): RepairPhaseEligibility {
+  if (!job) {
+    return {
+      cover: false,
+      internalParts: false,
+      spares: false,
+      installGuide: false,
+      powerButton: false,
+    };
+  }
+
+  switch (job.phase) {
+    case 'cover_closed':
+      return {
+        cover: true,
+        internalParts: false,
+        spares: false,
+        installGuide: false,
+        powerButton: false,
+      };
+    case 'cover_open':
+      return {
+        cover: true,
+        internalParts: true,
+        spares: true,
+        installGuide: false,
+        powerButton: false,
+      };
+    case 'part_removed':
+      return {
+        cover: true,
+        internalParts: true,
+        spares: true,
+        installGuide: job.selectedSpareIndex !== null,
+        powerButton: false,
+      };
+    case 'part_installed':
+      return {
+        cover: true,
+        internalParts: true,
+        spares: true,
+        installGuide: false,
+        powerButton: false,
+      };
+    case 'cover_closed_after':
+      return {
+        cover: true,
+        internalParts: false,
+        spares: false,
+        installGuide: false,
+        powerButton: true,
+      };
+    case 'boot_success':
+    case 'paid':
+      return {
+        cover: false,
+        internalParts: false,
+        spares: false,
+        installGuide: false,
+        powerButton: false,
+      };
+  }
+}
 
 /**
  * Single authority for PC Nebenjob repair rules & state transitions:
@@ -20,7 +102,7 @@ export class RepairSystem {
   private readonly eventBus: EventBus;
   private readonly stateStore: StateStore;
   private readonly unsubs: (() => void)[] = [];
-  private clearPaidTimerId: number | null = null;
+  private clearPaidTimerId: ReturnType<typeof globalThis.setTimeout> | null = null;
 
   public constructor(eventBus: EventBus, stateStore: StateStore) {
     this.eventBus = eventBus;
@@ -52,7 +134,7 @@ export class RepairSystem {
         this.spawnNextJob();
       }),
       this.eventBus.on('repair:reset', () => {
-        this.handleDebugReset();
+        this.handleReset();
       }),
       this.eventBus.on('story:toggleNebenjob', () => {
         this.handleToggleNebenjob();
@@ -72,7 +154,7 @@ export class RepairSystem {
 
   private cancelClearTimer(): void {
     if (this.clearPaidTimerId !== null) {
-      window.clearTimeout(this.clearPaidTimerId);
+      globalThis.clearTimeout(this.clearPaidTimerId);
       this.clearPaidTimerId = null;
     }
   }
@@ -245,7 +327,6 @@ export class RepairSystem {
       ...current,
       phase: 'part_removed',
       inspectedPart: part,
-      selectedSpareIndex: null,
     }));
 
     const meta = REPAIR_PARTS[part];
@@ -280,11 +361,11 @@ export class RepairSystem {
       part: spare.part,
     });
 
-    if (job.phase !== 'part_removed') {
+    if (job.phase !== 'cover_open' && job.phase !== 'part_removed') {
       this.eventBus.emit('hud:toast', {
         message:
-          job.phase === 'cover_closed' || job.phase === 'cover_open'
-            ? 'افتح الكيس وفك القطعة العاطلة أولاً'
+          job.phase === 'cover_closed'
+            ? 'افتح الغطاء الجانبي أولاً'
             : 'تم تركيب القطعة بالفعل',
       });
       return;
@@ -420,7 +501,7 @@ export class RepairSystem {
 
     // Clear table after brief boot confirmation — do NOT auto-spawn next customer.
     this.cancelClearTimer();
-    this.clearPaidTimerId = window.setTimeout(() => {
+    this.clearPaidTimerId = globalThis.setTimeout(() => {
       this.clearPaidTimerId = null;
       this.clearCompletedWorkbench(true);
     }, CLEAR_PAID_TABLE_DELAY_MS);
@@ -447,7 +528,7 @@ export class RepairSystem {
     });
   }
 
-  private handleDebugReset(): void {
+  private handleReset(): void {
     const job = this.stateStore.getState().activeRepair;
     if (!job) {
       this.eventBus.emit('hud:toast', { message: 'لا توجد مهمة حالية لإعادتها' });

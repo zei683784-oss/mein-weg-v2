@@ -117,6 +117,7 @@ mein-weg-v2/
 | `repair:failedAttempt`  | `{ reason: RepairFailReason; part: RepairPartId }`               | إشعار بمحاولة خاطئة (فك قطعة سليمة أو قطعة بديلة خاطئة)                       | 1.4a   |
 | `repair:reset`          | `undefined`                                                      | إعادة المهمة غير المنتهية لحالتها الأولى للاعب العادي (بدون أجر أو ترجيع وقت) | 1.5b   |
 | `repair:toggleHitboxes` | `undefined`                                                      | إظهار/إخفاء مناطق اللمس غير المرئية (`?debug=1` فقط)                          | 1.5b   |
+| `repair:debugHit`       | `{ target: string }`                                             | عرض آخر هدف أصابه الـ <bdi>Raycast</bdi> في شريط التشخيص (`?debug=1` فقط)     | 1.5c   |
 | `repair:hint`           | `{ label: string; part: RepairPartId }`                          | إرسال اسم ومواصفة القطعة المفحوصة/المختارة بالعربية مع <bdi>bdi</bdi>         | 1.4a   |
 | `repair:selectSpare`    | `{ spareIndex: number }`                                         | اختيار/رفع قطعة بديلة من صندوق قطع الغيار على الطاولة                         | 1.4b   |
 | `repair:installPart`    | `{ part: RepairPartId }`                                         | محاولة تركيب القطعة المختارة في مكان العطل داخل الكيس                         | 1.4b   |
@@ -132,7 +133,13 @@ mein-weg-v2/
 
 ### آلة حالات مهمة الصيانة (`activeRepair.phase`)
 
-> مصدر الحقيقة الوحيد في `StateStore` كـ <bdi>JSON</bdi> صافٍ؛ لا تُنفَّذ أي خطوة خارج مرحلتها. **حركة الغطاء الجانبي:** باب بمفصل عمودي على الحافة اليسرى يفتح للخارج واليسار (`~102°`) بهامش فوق سطح الطاولة/بساط <bdi>ESD</bdi> وبدون اختراق أي جسم، ويُغلق بعكس مسار الفتح تماماً. **وصول الزبائن مرتبط بدورة اليوم لا بمؤقت حقيقي.** **زر `إعادة المهمة`** متاح للاعب العادي بجانب `رجوع` في وضع <bdi>Focus</bdi> للمهمة غير المنتهية فقط (لا يعطي ولا يعيد دفع أجر، ولا يرجّع الوقت).
+> مصدر الحقيقة الوحيد في `StateStore` كـ <bdi>JSON</bdi> صافٍ؛ لا تُنفَّذ أي خطوة خارج مرحلتها. **قواعد Step 1.5c:**
+>
+> 1. **توفر أهداف اللمس مشتق من `phase` فقط** عبر الدالة النقية `getRepairPhaseEligibility(job)` في `RepairSystem.ts`، ويعيد `PcWorkbenchRig` بناء قائمة `activeRaycastTargets` في كل تحديث فلا تُدرج أبداً أجسام مخفية/معطّلة (لأن <bdi>Three.js Raycaster</bdi> يلتقط الأجسام حتى لو كانت `visible = false`).
+> 2. **الـ <bdi>Rig</bdi> دالة من الحالة فقط:** لا يعتمد `PcWorkbenchRig` على أعلام محلية متفرقة؛ إطار التركيب `pc_install_slot_guide` فعّال فقط في `part_removed` عند اختيار قطعة بديلة، ولمس/سحب أي قطعة في `cover_open` هو دائماً فحص أو فك فقط وليس تركيباً أبداً.
+> 3. **مسار إعادة واحد (`repair:reset`):** يعيد `RepairSystem` حالة `activeRepair` بالكامل للبداية (مع مسح `selectedSpareIndex` و`inspectedPart` و`installed*`)، ويُصفّر `InputManager` أي مؤقت ضغط مطوّل أو إيماءة معلّقة، ويمسح `HudRoot` شريط التلميح، ويلغي `PcWorkbenchRig` كل حركات الغطاء/القطع الجارية ويعود فوراً للشكل الابتدائي (بدون أجر وبدون ترجيع وقت، ومغلق على المهام المنتهية).
+>
+> **حركة الغطاء الجانبي:** باب بمفصل عمودي على الحافة اليسرى يفتح للخارج واليسار (`~102°`) بهامش فوق سطح الطاولة/بساط <bdi>ESD</bdi> وبدون اختراق أي جسم، ويُغلق بعكس مسار الفتح تماماً. **وصول الزبائن مرتبط بدورة اليوم لا بمؤقت حقيقي.**
 
 `cover_closed` → `cover_open` → `part_removed` → `part_installed` → `cover_closed_after` → `boot_success` → `paid`
 

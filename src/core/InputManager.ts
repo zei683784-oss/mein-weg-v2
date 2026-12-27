@@ -61,6 +61,10 @@ export class InputManager {
       eventBus.on('input:mode', ({ mode }) => {
         this.setMode(mode);
       }),
+      eventBus.on('repair:reset', () => {
+        this.resetFocusPointer();
+        this.pendingFocusGesture.kind = 'none';
+      }),
     );
 
     window.addEventListener('keydown', this.handleKeyDown);

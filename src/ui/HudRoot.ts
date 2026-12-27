@@ -40,10 +40,12 @@ export class HudRoot {
   private readonly backButton: HTMLButtonElement;
   private readonly resetButton: HTMLButtonElement;
   private readonly debugHitboxesButton: HTMLButtonElement | null;
+  private readonly debugStatusBadge: HTMLDivElement | null;
   private readonly debugStoryButton: HTMLButtonElement | null;
   private readonly debugNextJobButton: HTMLButtonElement | null;
   private readonly debugClearSaveButton: HTMLButtonElement | null;
   private hitboxesShown = false;
+  private lastDebugHit = 'none';
   private readonly jobChip: HTMLButtonElement;
   private readonly jobChipSummary: HTMLSpanElement;
   private readonly jobChipDetails: HTMLDivElement;
@@ -111,7 +113,7 @@ export class HudRoot {
 
     this.stageBadge = document.createElement('div');
     this.stageBadge.className = 'hud-pill hud-pill-muted';
-    this.stageBadge.innerHTML = '<bdi>Step 1.5b</bdi>';
+    this.stageBadge.innerHTML = '<bdi>Step 1.5c</bdi>';
 
     statusGroup.append(this.moneyPill, dayPill, timePill, this.stageBadge);
 
@@ -315,6 +317,10 @@ export class HudRoot {
       this.debugHitboxesButton.hidden = true;
       this.debugHitboxesButton.addEventListener('click', this.handleDebugHitboxesClick);
 
+      this.debugStatusBadge = document.createElement('div');
+      this.debugStatusBadge.className = 'hud-debug-status';
+      this.debugStatusBadge.hidden = true;
+
       this.debugStoryButton = document.createElement('button');
       this.debugStoryButton.type = 'button';
       this.debugStoryButton.className = 'hud-action-btn hud-debug-story-btn';
@@ -337,12 +343,14 @@ export class HudRoot {
 
       bottomDock.append(
         this.debugHitboxesButton,
+        this.debugStatusBadge,
         this.debugStoryButton,
         this.debugNextJobButton,
         this.debugClearSaveButton,
       );
     } else {
       this.debugHitboxesButton = null;
+      this.debugStatusBadge = null;
       this.debugStoryButton = null;
       this.debugNextJobButton = null;
       this.debugClearSaveButton = null;
@@ -459,6 +467,15 @@ export class HudRoot {
       this.eventBus.on('repair:hint', ({ label }) => {
         this.showPartHint(label);
       }),
+      this.eventBus.on('repair:reset', () => {
+        this.clearPartHint();
+        this.lastDebugHit = 'reset';
+        this.syncDebugStatus();
+      }),
+      this.eventBus.on('repair:debugHit', ({ target }) => {
+        this.lastDebugHit = target;
+        this.syncDebugStatus();
+      }),
     );
   }
 
@@ -554,6 +571,10 @@ export class HudRoot {
     if (this.debugHitboxesButton) {
       this.debugHitboxesButton.hidden = !inWorkbench || !hasJob;
     }
+    if (this.debugStatusBadge) {
+      this.debugStatusBadge.hidden = !inWorkbench || !hasJob;
+      this.syncDebugStatus();
+    }
     if (this.debugStoryButton) {
       this.debugStoryButton.hidden = !isActiveDay || (inFocus && !inWorkbench);
     }
@@ -619,6 +640,30 @@ export class HudRoot {
       this.payoutFxLayer.replaceChildren();
       this.fxCleanupTimerId = null;
     }, 1150);
+  }
+
+  private clearPartHint(): void {
+    if (this.partHintTimerId !== null) {
+      window.clearTimeout(this.partHintTimerId);
+      this.partHintTimerId = null;
+    }
+    this.partHintChip.hidden = true;
+  }
+
+  private syncDebugStatus(): void {
+    if (!this.debugStatusBadge) {
+      return;
+    }
+    const job = this.stateStore.getState().activeRepair;
+    if (!job) {
+      this.debugStatusBadge.textContent = 'phase: none | spare: none | hit: none';
+      return;
+    }
+    const selectedSpare =
+      job.selectedSpareIndex !== null
+        ? (job.spareOptions[job.selectedSpareIndex]?.spareId ?? 'none')
+        : 'none';
+    this.debugStatusBadge.textContent = `phase: ${job.phase} | spare: ${selectedSpare} | hit: ${this.lastDebugHit}`;
   }
 
   private showPartHint(label: string): void {

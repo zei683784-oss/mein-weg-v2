@@ -22,6 +22,7 @@ import type { FocusGesture, InputManager } from '../core/InputManager';
 import type { ResourceTracker } from '../core/ResourceTracker';
 import type { RepairJobState, RepairPhase, StateStore } from '../core/StateStore';
 import type { RepairPartId } from '../data/repairCatalog';
+import { getRepairPhaseEligibility } from '../systems/RepairSystem';
 import { ColorGeometryBatch } from './geometryBatch';
 
 interface PartEntry {
@@ -133,7 +134,7 @@ export class PcWorkbenchRig {
   private readonly gesture: FocusGesture = { kind: 'none', ndcX: 0, ndcY: 0 };
   private readonly tempVec = new Vector3();
 
-  private readonly focusTargets: Object3D[] = [];
+  private readonly activeRaycastTargets: Object3D[] = [];
   private readonly objectToPart = new Map<Object3D, RepairPartId>();
   private readonly objectToSpareIndex = new Map<Object3D, number>();
   private readonly parts = new Map<RepairPartId, PartEntry>();
@@ -460,8 +461,6 @@ export class PcWorkbenchRig {
       hitboxMesh.position.set(sx, 0.038, sz);
       this.group.add(hitboxMesh);
 
-      // Spare hitboxes ALWAYS have top priority in raycast!
-      this.focusTargets.push(hitboxMesh);
       this.objectToSpareIndex.set(hitboxMesh, i);
 
       this.spareSlots.push({
@@ -481,9 +480,6 @@ export class PcWorkbenchRig {
         snapPulseTimer: 0,
       });
     }
-
-    // Power button & hinged cover hitbox added after spare hitboxes
-    this.focusTargets.push(this.powerButtonMesh, this.sideCoverHitbox);
 
     // 6. Four reusable internal PC parts (removed faulty parking zone is safely OUTSIDE door swing arc!)
     this.registerPart(
@@ -527,7 +523,7 @@ export class PcWorkbenchRig {
       0,
     );
 
-    // 7. Single ghost install target box shown at empty faulty bay when spare is selected
+    // 7. Single ghost install target box shown at empty faulty bay when spare is selected in part_removed ONLY
     const guideGeo = tracker.track(new BoxGeometry(0.14, 0.09, 0.09));
     this.installGuideMat = tracker.track(
       new MeshBasicMaterial({
@@ -541,7 +537,6 @@ export class PcWorkbenchRig {
     this.installGuideMesh.name = 'pc_install_slot_guide';
     this.installGuideMesh.visible = false;
     this.group.add(this.installGuideMesh);
-    this.focusTargets.push(this.installGuideMesh);
 
     // 8. Single shared pulsing red fault LED
     const ledGeo = tracker.track(new SphereGeometry(0.011, 8, 6));
@@ -605,15 +600,81 @@ export class PcWorkbenchRig {
         this.spareHitboxMat.visible = this.hitboxesDebugVisible;
         this.coverHitboxMat.visible = this.hitboxesDebugVisible;
       }),
+      this.eventBus.on('repair:reset', () => {
+        this.resetRigFromState();
+      }),
     );
+  }
+
+  private resetRigFromState(): void {
+    for (const entry of this.parts.values()) {
+      entry.shakeTimer = 0;
+    }
+    for (const slot of this.spareSlots) {
+      slot.shakeTimer = 0;
+      slot.snapPulseTimer = 0;
+    }
+    this.syncFromState(this.stateStore.getState(), true);
+    if (isDebugModeEnabled()) {
+      this.eventBus.emit('repair:debugHit', { target: 'reset' });
+    }
+  }
+
+  /**
+   * Builds `activeRaycastTargets` strictly from `job.phase` (Single Source of Truth).
+   * Never includes hidden/disabled meshes (Three.js Raycaster still intersects `visible = false`).
+   */
+  private rebuildRaycastTargets(job: RepairJobState | null): void {
+    this.activeRaycastTargets.length = 0;
+    if (!job || !this.group.visible) {
+      return;
+    }
+
+    const elig = getRepairPhaseEligibility(job);
+
+    if (elig.spares) {
+      for (const slot of this.spareSlots) {
+        const option = job.spareOptions[slot.index];
+        const installedHere =
+          option !== undefined &&
+          job.installedSpareId !== null &&
+          option.spareId === job.installedSpareId;
+        if (option !== undefined && !installedHere) {
+          this.activeRaycastTargets.push(slot.hitboxMesh);
+        }
+      }
+    }
+
+    if (elig.installGuide) {
+      this.activeRaycastTargets.push(this.installGuideMesh);
+    }
+
+    if (elig.internalParts) {
+      for (const entry of this.parts.values()) {
+        this.activeRaycastTargets.push(entry.mesh);
+      }
+    }
+
+    if (elig.powerButton) {
+      this.activeRaycastTargets.push(this.powerButtonMesh);
+    }
+
+    if (elig.cover) {
+      this.activeRaycastTargets.push(this.sideCoverHitbox);
+    }
   }
 
   /**
    * Debug-only raycast self-check run when workbench Focus settles (?debug=1).
-   * Fires a ray from camera directly to every un-installed spare hitbox center.
+   * Fires a ray from camera directly to every active un-installed spare hitbox center.
    */
   public runHitboxSelfCheck(): void {
     if (!isDebugModeEnabled() || !this.group.visible || !this.activeJob) {
+      return;
+    }
+
+    const elig = getRepairPhaseEligibility(this.activeJob);
+    if (!elig.spares) {
       return;
     }
 
@@ -635,7 +696,7 @@ export class PcWorkbenchRig {
       this.raycaster.setFromCamera(this.ndc, this.camera);
 
       this.hits.length = 0;
-      this.raycaster.intersectObjects(this.focusTargets, false, this.hits);
+      this.raycaster.intersectObjects(this.activeRaycastTargets, false, this.hits);
       const firstHit = this.hits[0];
       if (firstHit?.object !== slot.hitboxMesh) {
         blocked.push(slot.index);
@@ -749,7 +810,6 @@ export class PcWorkbenchRig {
     mesh.position.copy(homePos);
     mesh.rotation.x = baseRotX;
     this.group.add(mesh);
-    this.focusTargets.push(mesh);
     this.objectToPart.set(mesh, id);
 
     this.parts.set(id, {
@@ -822,6 +882,7 @@ export class PcWorkbenchRig {
       this.lastJobId = null;
       this.faultLedMesh.visible = false;
       this.installGuideMesh.visible = false;
+      this.rebuildRaycastTargets(null);
       return;
     }
 
@@ -839,6 +900,7 @@ export class PcWorkbenchRig {
       job.phase === 'part_installed';
     const isFaultyRemoved = this.isFaultyRemovedForPhase(job.phase);
     const isBooted = job.phase === 'boot_success' || job.phase === 'paid';
+    const elig = getRepairPhaseEligibility(job);
 
     this.drawMonitorScreen(isBooted ? 'ok' : 'idle');
 
@@ -914,14 +976,15 @@ export class PcWorkbenchRig {
       }
     }
 
-    const showGuide = job.phase === 'part_removed' && job.selectedSpareIndex !== null;
-    this.installGuideMesh.visible = showGuide;
-    if (showGuide) {
+    this.installGuideMesh.visible = elig.installGuide;
+    if (elig.installGuide) {
       const faultyEntry = this.parts.get(job.faultyPart);
       if (faultyEntry) {
         this.installGuideMesh.position.copy(faultyEntry.homePos);
       }
     }
+
+    this.rebuildRaycastTargets(job);
   }
 
   public update(dtSeconds: number, inFocus: boolean, inputManager: InputManager): void {
@@ -1046,65 +1109,71 @@ export class PcWorkbenchRig {
   }
 
   private handleFocusGesture(gesture: FocusGesture): void {
+    const job = this.activeJob;
+    if (!job) {
+      return;
+    }
+
+    const elig = getRepairPhaseEligibility(job);
     this.ndc.set(gesture.ndcX, gesture.ndcY);
     this.camera.updateMatrixWorld();
     this.raycaster.setFromCamera(this.ndc, this.camera);
 
     this.hits.length = 0;
-    this.raycaster.intersectObjects(this.focusTargets, false, this.hits);
+    this.raycaster.intersectObjects(this.activeRaycastTargets, false, this.hits);
 
     const firstHit = this.hits[0];
+    if (isDebugModeEnabled()) {
+      this.eventBus.emit('repair:debugHit', {
+        target: firstHit?.object.name ?? 'none',
+      });
+    }
     if (!firstHit) {
       return;
     }
 
     const spareIndex = this.objectToSpareIndex.get(firstHit.object);
-    if (spareIndex !== undefined) {
+    if (spareIndex !== undefined && elig.spares) {
       this.eventBus.emit('repair:selectSpare', { spareIndex });
       return;
     }
 
-    if (firstHit.object === this.powerButtonMesh) {
+    if (firstHit.object === this.powerButtonMesh && elig.powerButton) {
       this.eventBus.emit('repair:powerOn');
       return;
     }
 
-    if (firstHit.object === this.sideCoverHitbox) {
+    if (firstHit.object === this.sideCoverHitbox && elig.cover) {
       this.eventBus.emit('repair:toggleCover');
       return;
     }
 
-    if (firstHit.object === this.installGuideMesh && this.activeJob) {
-      this.eventBus.emit('repair:installPart', { part: this.activeJob.faultyPart });
+    if (
+      firstHit.object === this.installGuideMesh &&
+      elig.installGuide &&
+      job.phase === 'part_removed'
+    ) {
+      this.eventBus.emit('repair:installPart', { part: job.faultyPart });
       return;
     }
 
     const partId = this.objectToPart.get(firstHit.object);
-    if (!partId) {
+    if (!partId || !elig.internalParts) {
       return;
     }
 
+    // Touching/pulling a PC part in cover_open is ALWAYS inspect or remove — never install.
     if (gesture.kind === 'pull') {
-      if (
-        this.lastPhase === 'part_removed' &&
-        this.activeJob?.selectedSpareIndex !== null
-      ) {
-        this.eventBus.emit('repair:installPart', { part: partId });
-      } else {
+      if (job.phase === 'cover_open') {
         this.eventBus.emit('repair:removePart', { part: partId });
+      } else {
+        this.eventBus.emit('repair:inspectPart', { part: partId });
       }
       return;
     }
 
     if (gesture.kind === 'tap') {
-      if (
-        this.lastPhase === 'part_removed' &&
-        this.activeJob?.selectedSpareIndex !== null
-      ) {
-        this.eventBus.emit('repair:installPart', { part: partId });
-      } else {
-        this.eventBus.emit('repair:inspectPart', { part: partId });
-      }
+      this.eventBus.emit('repair:inspectPart', { part: partId });
     }
   }
 
@@ -1117,7 +1186,7 @@ export class PcWorkbenchRig {
     this.objectToSpareIndex.clear();
     this.parts.clear();
     this.spareSlots.length = 0;
-    this.focusTargets.length = 0;
+    this.activeRaycastTargets.length = 0;
     this.exploreRaycastMeshes.length = 0;
     this.hits.length = 0;
   }
