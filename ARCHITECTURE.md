@@ -1,0 +1,129 @@
+# <bdi>ARCHITECTURE.md</bdi> — دستور المشروع الهندسي
+
+> مشروع **<bdi>Mein Weg: Ausbildung V2</bdi>**
+> محاكاة ثلاثية الأبعاد للويب والموبايل باستخدام <bdi>Three.js + Vite + TypeScript (strict)</bdi>.
+> هذا الملف هو المرجع الملزم قبل أي خطوة تنفيذية.
+
+---
+
+## 1. الهوية وقواعد اللعبة الأساسية
+
+- **النوع:** <bdi>Ausbildung + Hustle Tycoon</bdi> في ألمانيا (تبدأ في غرفة <bdi>WG</bdi> بميزانية <bdi>280 €</bdi>).
+- **اللغة الأساسية:** العربية (<bdi>RTL</bdi>) مطعّمة بمصطلحات ألمانية أصيلة معزولة بـ `<bdi>` للأرقام والمصطلحات اللاتينية.
+- **قاعدة <bdi>0-Button Money</bdi>:** ممنوع كسب أي يورو من أزرار رسائل نصية مجانية. كل يورو يُكسب عبر تفاعل ثلاثي الأبعاد حقيقي وملموس.
+
+---
+
+## 2. الدستور الهندسي (خطوط حمراء غير قابلة للتفاوض)
+
+1. **<bdi>Single Renderer</bdi>:** مثيل `WebGLRenderer` واحد فقط على مستوى التطبيق، يُعاد استخدامه عبر `Engine.ts`. عند تبديل المشاهد تُنظَّف كل الموارد الخاصة بالمشهد (`geometry` / `material` / `texture`) عبر `ResourceTracker.dispose()`.
+2. **<bdi>Single GameLoop</bdi>:** حلقة `requestAnimationFrame` مركزية واحدة (`GameLoop.ts`) مع `deltaTime` مضبوط (`dt = Math.min(rawDt, 0.05)`)، وإيقاف تلقائي عند انتقال الصفحة للخلفية (`visibilitychange`) مع تصفير الطابع الزمني عند العودة.
+3. **هدف الأداء:** قريب من <bdi>60 FPS</bdi> (معيار القبول: `FPS ≥ 55`) على متصفح <bdi>Chrome Android</bdi> في الوضع الأفقي (<bdi>landscape</bdi>):
+   - `pixelRatio` محدود بـ `Math.min(window.devicePixelRatio, 1.5)`.
+   - تقليل `backdrop-filter` إلى الحد الأدنى أو تجنبه على الموبايل.
+4. **ميزانية الأداء الصريحة لكل مشهد:**
+   - <bdi>Draw Calls</bdi>: حد أقصى **~100**
+   - المثلثات (<bdi>Triangles</bdi>): حد أقصى **~150,000**
+   - حجم الـ <bdi>Texture</bdi>: حد أقصى **<bdi>1024 px</bdi>**
+   - الإضاءة: **ضوء واحد فقط بظل** أو إضاءة مخبوزة (<bdi>Baked lighting</bdi>) — ممنوع تعدد أضواء الظلال.
+5. **منع الترقيع:** ممنوع حيل مثل `left: -9999px` أو حقن أنظمة فوق بعضها أو تكرار الأنظمة. لكل نظام مصدر حقيقة واحد (<bdi>Single Source of Truth</bdi>).
+6. **فصل الأنظمة:** تتواصل الأنظمة عبر `EventBus` أو `StateStore` فقط. ممنوع الاستدعاء المباشر المتشابك بين الأنظمة.
+7. **واجهة <bdi>HUD</bdi> موحدة في <bdi>DOM</bdi>:** كل النصوص داخل <bdi>DOM</bdi> (وليس داخل الـ `Canvas`) لضمان عمل <bdi>RTL</bdi> و`<bdi>` بشكل صحيح، مع `safe-area-inset` للهواتف ذات النوتش، وزر <bdi>Fullscreen</bdi>، وملف `manifest.json` جاهز من البداية.
+8. **الإضاءة والمواد والكاميرا:** توازن بصري كامل في كل مشهد (لا مواد سوداء مطفية، ولا اختراق كاميرا للجدران).
+9. **<bdi>SaveSystem</bdi> بإصدار منذ <bdi>Milestone 1</bdi>:** يتضمن `schemaVersion` وسلسلة `migrations` متتابعة (`v1 → v2 ...`) مع حماية من تلف بيانات `localStorage`.
+10. **الأصول:** <bdi>Milestone 1</bdi> بالكامل <bdi>Primitives</bdi>/إجرائي بدون <bdi>GLB</bdi>. لاحقاً عند استخدام <bdi>GLB</bdi>: ضغط <bdi>Draco</bdi> أو <bdi>Meshopt</bdi> وضغط الـ <bdi>Textures</bdi>.
+11. **إعداد <bdi>Vite base</bdi>:** `base: './'` دائماً (مسار نسبي). يعمل تلقائياً على <bdi>GitHub Pages</bdi> (مع `manifest.json` ذي `start_url: "./"`) وعلى البناء المحلي و<bdi>Capacitor</bdi> بدون فروع شرطية، ما دمنا لا نستخدم <bdi>History API sub-path routing</bdi>.
+12. **طاولة الصيانة داخل <bdi>WgRoomScene</bdi>:** لا تُبنى كمشهد مستقل؛ بل عبر كاميرا مركّزة (<bdi>focus camera</bdi>) داخل `WgRoomScene` بدون تبديل مشهد أو تفريغ/إعادة بناء الغرفة.
+
+---
+
+## 3. هيكل المجلدات
+
+```text
+mein-weg-v2/
+├── .github/workflows/deploy-pages.yml
+├── public/
+│   ├── manifest.json
+│   └── icons/
+├── src/
+│   ├── main.ts
+│   ├── core/
+│   │   ├── Engine.ts
+│   │   ├── GameLoop.ts
+│   │   ├── SceneManager.ts
+│   │   ├── ResourceTracker.ts
+│   │   ├── EventBus.ts
+│   │   ├── StateStore.ts
+│   │   ├── SaveSystem.ts
+│   │   └── InputManager.ts
+│   ├── scenes/
+│   │   ├── BaseScene.ts
+│   │   ├── BootTestScene.ts
+│   │   └── WgRoomScene.ts       # تشمل طاولة الصيانة عبر Focus Camera
+│   ├── systems/
+│   │   ├── TimeSystem.ts
+│   │   ├── RepairSystem.ts
+│   │   └── PlayerController.ts
+│   ├── ui/
+│   │   ├── HudRoot.ts
+│   │   ├── PerfOverlay.ts
+│   │   ├── TouchControls.ts     # Floating Joystick (يسار) + Drag Look (يمين)
+│   │   ├── InteractionPrompt.ts
+│   │   └── TagesberichtModal.ts
+│   ├── data/
+│   │   ├── constants.ts
+│   │   └── repairCatalog.ts
+│   └── styles/
+│       └── main.css
+├── ARCHITECTURE.md
+├── index.html
+├── vite.config.ts
+├── eslint.config.js
+├── .prettierrc
+└── tsconfig.json
+```
+
+---
+
+## 4. سجل أحداث <bdi>EventBus</bdi>
+
+> **قاعدة ملزمة:** أي حدث جديد يُضاف في `EventBus.ts` يجب توثيقه هنا باسمه ونوع حمولته ووصفه المختصر قبل اعتماده.
+
+| الحدث                                           | نوع الحمولة (<bdi>Payload</bdi>) | الوصف المختصر | الخطوة |
+| ----------------------------------------------- | -------------------------------- | ------------- | ------ |
+| _(سيُملأ عند تنفيذ `EventBus.ts` في الخطوة 0.2)_ | —                                | —             | 0.2    |
+
+---
+
+## 5. مواصفة التحكم باللمس المتعدد (الخطوة 1.2 — على طريقة <bdi>PUBG</bdi>)
+
+- **نصف الشاشة الأيسر (<bdi>Floating Joystick</bdi>):** يظهر الجويستيك تحت إصبع اللاعب أينما لمس داخل النصف الأيسر، ويختفي عند الرفع. يحتوي على <bdi>Dead Zone</bdi> وحد أقصى لنصف القطر.
+- **نصف الشاشة الأيمن (<bdi>Drag Look</bdi>):** سحب الإصبع يدوّر الكاميرا، مع حساسية قابلة للتعديل تُحفظ في `SaveSystem`، وحدود لميل الكاميرا (<bdi>pitch clamp</bdi>) لمنع انقلابها.
+- **استقلالية الأصابع:** استخدام <bdi>Pointer Events</bdi> مع تتبّع `pointerId` مستقل لكل إصبع، ليعمل المشي وتدوير الكاميرا معاً بدون تداخل.
+- **حماية اللمس:** تطبيق `touch-action: none` ومنع قائمة السياق والتحديد والتكبير بالقرصة (<bdi>pinch zoom</bdi>).
+- **توافق أزرار <bdi>HUD</bdi>:** أزرار التفاعل و<bdi>Fullscreen</bdi> والقائمة ولوحة الأداء لا تعطّل المنطقتين، واللمس عليها لا يبدأ جويستيك ولا تدوير كاميرا.
+- **تصفير آمن فوري:** عند خروج الإصبع أو حدوث `pointercancel` أو انتقال اللعبة للخلفية (`visibilitychange`)، يُصفَّر الجويستيك فوراً ولا تبقى الحركة عالقة.
+- **مصدر واحد للإدخال:** الجويستيك والتدوير يكتبان في `InputManager` فقط؛ الأنظمة الأخرى تقرأ الحالة منه ولا تستمع لأحداث اللمس مباشرة.
+
+---
+
+## 6. خارطة المراحل والقبول
+
+- **الخطوة 0.1:** الدستور + <bdi>Vite / TypeScript / ESLint / Prettier</bdi> + <bdi>GitHub Pages Workflow</bdi> + صفحة تحقق أولية.
+- **الخطوة 0.2:** `Engine` + `GameLoop` + `SceneManager` + `ResourceTracker` + `EventBus` + `StateStore` + `BootTestScene` + `PerfOverlay` + زر <bdi>Fullscreen</bdi>.
+- **الخطوة 1.1:** `WgRoomScene` إجرائية بإضاءة متوازنة وميزانية مضبوطة.
+- **الخطوة 1.2:** التحكم باللمس المتعدد (<bdi>PUBG</bdi>) + `InputManager` + `PlayerController` + `HudRoot` الموحد.
+- **الخطوة 1.3:** التفاعل السياقي + <bdi>Focus Camera</bdi> لطاولة الصيانة داخل `WgRoomScene`.
+- **الخطوة 1.4:** حلقة صيانة <bdi>PC</bdi> ثلاثية الأبعاد (<bdi>0-Button Money</bdi>).
+- **الخطوة 1.5:** `TimeSystem` + النوم + `Tagesbericht` + `SaveSystem` (`v1` + `migrations`).
+- **معيار الانتقال بين الخطوات:** اختبار فعلي على <bdi>Chrome Android</bdi> (`FPS ≥ 55`، صفر أخطاء بصرية/تحكم) ثم إضافة <bdi>git tag</bdi> مثل `m1-step1`.
+
+---
+
+## 7. قواعد التسليم والـ <bdi>Git</bdi>
+
+- خطوة واحدة صغيرة فقط في كل رد مباشرة داخل ملفات المستودع.
+- قبل كل `commit`: نجاح `npm run lint` و`npm run format:check` و`npm run build` بصفر أخطاء.
+- **ممنوع** استخدام `eslint-disable` لإخفاء الأخطاء — يُصلَح السبب الجذري دائماً.
+- خطوة واحدة = `commit` واحد نظيف برسالة واضحة.
+- بعد تأكيد المستخدم على الهاتف يُضاف `git tag` كنقطة رجوع آمنة.
