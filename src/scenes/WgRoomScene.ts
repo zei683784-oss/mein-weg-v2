@@ -13,13 +13,16 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   PointLight,
+  Quaternion,
   Scene,
   SphereGeometry,
   TubeGeometry,
   Vector3,
 } from 'three';
+import type { EventBus, FocusTarget } from '../core/EventBus';
 import type { InputManager } from '../core/InputManager';
 import type { SceneId } from '../data/constants';
+import { InteractionSystem } from '../systems/InteractionSystem';
 import { PlayerController } from '../systems/PlayerController';
 import { BaseScene } from './BaseScene';
 import { ColorGeometryBatch } from './geometryBatch';
@@ -35,32 +38,66 @@ import {
   createWinterOutsideTexture,
 } from './wgTextures';
 
+interface CameraPose {
+  readonly position: Vector3;
+  readonly quaternion: Quaternion;
+}
+
+type FocusPhase = 'explore' | 'entering' | 'focused' | 'exiting';
+
+const FOCUS_TRANSITION_SPEED = 7.5;
+const FOCUS_POS_EPSILON_SQ = 0.0001;
+const FOCUS_ROT_EPSILON = 0.002;
+
 /**
- * Step 1.1/1.2 German WG student room built exclusively from primitives and procedural textures.
+ * Step 1.1–1.3 German WG student room built exclusively from primitives and procedural textures.
  * Static geometry is batched per material to keep draw calls well under 60.
- * Interactive anchors are kept as independent named Groups for Steps 1.3 & 1.4:
+ * Interactive anchors are kept as independent named Groups registered with InteractionSystem:
  * interact_door, interact_bed, interact_workbench, interact_pc_slot, interact_laptop.
  */
 export class WgRoomScene extends BaseScene {
   public readonly id: SceneId = 'wg-room';
   public readonly camera: PerspectiveCamera;
 
+  private readonly eventBus: EventBus;
   private readonly staticMatte = new ColorGeometryBatch();
   private readonly staticMetal = new ColorGeometryBatch();
   private readonly staticEmissive = new ColorGeometryBatch();
   private readonly playerController: PlayerController;
+  private readonly interactionSystem: InteractionSystem;
+  private readonly unsubs: (() => void)[] = [];
+
+  private readonly savedExplorePose: CameraPose = {
+    position: new Vector3(),
+    quaternion: new Quaternion(),
+  };
+  private readonly workbenchFocusPose: CameraPose = {
+    position: new Vector3(),
+    quaternion: new Quaternion(),
+  };
+  private readonly laptopFocusPose: CameraPose = {
+    position: new Vector3(),
+    quaternion: new Quaternion(),
+  };
+
+  private focusPhase: FocusPhase = 'explore';
+  private activeFocusPose: CameraPose | null = null;
 
   private matteMat!: MeshStandardMaterial;
   private metalMat!: MeshStandardMaterial;
   private emissiveMat!: MeshStandardMaterial;
 
-  public constructor(inputManager: InputManager) {
+  public constructor(inputManager: InputManager, eventBus: EventBus) {
     super(new Scene());
 
+    this.eventBus = eventBus;
     this.scene.background = new Color('#c9d9ea');
 
     this.camera = new PerspectiveCamera(62, 16 / 9, 0.08, 40);
     this.playerController = new PlayerController(this.camera, inputManager);
+    this.interactionSystem = new InteractionSystem(this.camera, eventBus);
+
+    this.computeWorkbenchFocusPose();
 
     this.initSharedMaterials();
     this.buildLights();
@@ -73,6 +110,50 @@ export class WgRoomScene extends BaseScene {
     this.buildInteractivePcSlot();
     this.buildInteractiveLaptop();
     this.flushStaticBatches();
+
+    this.unsubs.push(
+      this.eventBus.on('focus:exit', () => {
+        this.exitFocus();
+      }),
+    );
+  }
+
+  private computeWorkbenchFocusPose(): void {
+    const pos = this.workbenchFocusPose.position.set(0.68, 1.32, -1.08);
+    const target = new Vector3(0.68, 0.78, -1.72);
+    const lookHelper = new PerspectiveCamera();
+    lookHelper.position.copy(pos);
+    lookHelper.lookAt(target);
+    this.workbenchFocusPose.quaternion.copy(lookHelper.quaternion);
+  }
+
+  private cloneTrackedMaterial(base: MeshStandardMaterial): MeshStandardMaterial {
+    return this.tracker.track(base.clone());
+  }
+
+  private enterFocus(target: FocusTarget): void {
+    if (this.focusPhase !== 'explore') {
+      return;
+    }
+
+    this.savedExplorePose.position.copy(this.camera.position);
+    this.savedExplorePose.quaternion.copy(this.camera.quaternion);
+
+    this.activeFocusPose =
+      target === 'laptop' ? this.laptopFocusPose : this.workbenchFocusPose;
+    this.focusPhase = 'entering';
+
+    this.eventBus.emit('input:mode', { mode: 'focus' });
+    this.eventBus.emit('focus:changed', { target });
+  }
+
+  private exitFocus(): void {
+    if (this.focusPhase !== 'entering' && this.focusPhase !== 'focused') {
+      return;
+    }
+
+    this.focusPhase = 'exiting';
+    this.eventBus.emit('focus:changed', { target: null });
   }
 
   private initSharedMaterials(): void {
@@ -893,15 +974,20 @@ export class WgRoomScene extends BaseScene {
       color: '#e2ddd4',
     });
 
+    const doorMatteMat = this.cloneTrackedMaterial(this.matteMat);
+    const doorMetalMat = this.cloneTrackedMaterial(this.metalMat);
+    const doorMeshes: Mesh[] = [];
+
     const leafMesh = leafBatch.buildMesh(
       'interact_door_leaf',
-      this.matteMat,
+      doorMatteMat,
       this.tracker,
       false,
       true,
     );
     if (leafMesh) {
       doorGroup.add(leafMesh);
+      doorMeshes.push(leafMesh);
     }
 
     const hwBatch = new ColorGeometryBatch();
@@ -917,16 +1003,29 @@ export class WgRoomScene extends BaseScene {
     });
     const hwMesh = hwBatch.buildMesh(
       'interact_door_handle',
-      this.metalMat,
+      doorMetalMat,
       this.tracker,
       false,
       true,
     );
     if (hwMesh) {
       doorGroup.add(hwMesh);
+      doorMeshes.push(hwMesh);
     }
 
     this.scene.add(doorGroup);
+    this.interactionSystem.register(
+      'interact_door',
+      'الباب',
+      doorMeshes,
+      [doorMatteMat, doorMetalMat],
+      () => {
+        this.eventBus.emit('door:interact');
+        this.eventBus.emit('hud:toast', {
+          message: 'الخروج للدوام والمدينة في مرحلة قادمة',
+        });
+      },
+    );
   }
 
   private buildInteractiveBed(): void {
@@ -976,15 +1075,26 @@ export class WgRoomScene extends BaseScene {
       color: '#6b7e91',
     });
 
+    const bedMatteMat = this.cloneTrackedMaterial(this.matteMat);
     const mesh = batch.buildMesh(
       'interact_bed_mesh',
-      this.matteMat,
+      bedMatteMat,
       this.tracker,
       true,
       true,
     );
     if (mesh) {
       bedGroup.add(mesh);
+      this.interactionSystem.register(
+        'interact_bed',
+        'السرير',
+        [mesh],
+        [bedMatteMat],
+        () => {
+          this.eventBus.emit('bed:interact');
+          this.eventBus.emit('hud:toast', { message: 'النوم قريباً' });
+        },
+      );
     }
 
     this.scene.add(bedGroup);
@@ -1004,15 +1114,20 @@ export class WgRoomScene extends BaseScene {
       color: '#8f6944',
     });
 
+    const deskMatteMat = this.cloneTrackedMaterial(this.matteMat);
+    const deskMetalMat = this.cloneTrackedMaterial(this.metalMat);
+    const deskMeshes: Mesh[] = [];
+
     const topMesh = topBatch.buildMesh(
       'interact_workbench_top',
-      this.matteMat,
+      deskMatteMat,
       this.tracker,
       true,
       true,
     );
     if (topMesh) {
       deskGroup.add(topMesh);
+      deskMeshes.push(topMesh);
     }
 
     const legsBatch = new ColorGeometryBatch();
@@ -1055,16 +1170,26 @@ export class WgRoomScene extends BaseScene {
 
     const legsMesh = legsBatch.buildMesh(
       'interact_workbench_frame',
-      this.metalMat,
+      deskMetalMat,
       this.tracker,
       true,
       true,
     );
     if (legsMesh) {
       deskGroup.add(legsMesh);
+      deskMeshes.push(legsMesh);
     }
 
     this.scene.add(deskGroup);
+    this.interactionSystem.register(
+      'interact_workbench',
+      'طاولة الصيانة',
+      deskMeshes,
+      [deskMatteMat, deskMetalMat],
+      () => {
+        this.enterFocus('workbench');
+      },
+    );
   }
 
   private buildInteractivePcSlot(): void {
@@ -1108,18 +1233,30 @@ export class WgRoomScene extends BaseScene {
       color: '#38bdf8',
     });
 
+    const trayMetalMat = this.cloneTrackedMaterial(this.metalMat);
+    const slotMeshes: Mesh[] = [esdMat];
     const trayMesh = trayBatch.buildMesh(
       'interact_pc_slot_brackets',
-      this.metalMat,
+      trayMetalMat,
       this.tracker,
       true,
       true,
     );
     if (trayMesh) {
       slotGroup.add(trayMesh);
+      slotMeshes.push(trayMesh);
     }
 
     this.scene.add(slotGroup);
+    this.interactionSystem.register(
+      'interact_pc_slot',
+      'منصة صيانة PC',
+      slotMeshes,
+      [matMaterial, trayMetalMat],
+      () => {
+        this.enterFocus('workbench');
+      },
+    );
   }
 
   private buildInteractiveLaptop(): void {
@@ -1147,15 +1284,18 @@ export class WgRoomScene extends BaseScene {
       color: '#334155',
     });
 
+    const laptopMetalMat = this.cloneTrackedMaterial(this.metalMat);
+    const laptopMeshes: Mesh[] = [];
     const bodyMesh = bodyBatch.buildMesh(
       'interact_laptop_chassis',
-      this.metalMat,
+      laptopMetalMat,
       this.tracker,
       true,
       true,
     );
     if (bodyMesh) {
       laptopGroup.add(bodyMesh);
+      laptopMeshes.push(bodyMesh);
     }
 
     const screenTex = this.tracker.track(createLaptopScreenTexture());
@@ -1170,8 +1310,33 @@ export class WgRoomScene extends BaseScene {
     screenMesh.position.set(0, 0.122, -0.137);
     screenMesh.rotation.x = lidRotX;
     laptopGroup.add(screenMesh);
+    laptopMeshes.push(screenMesh);
 
     this.scene.add(laptopGroup);
+
+    // Derive laptop Focus Camera pose directly from the 3D screen world transform.
+    laptopGroup.updateMatrixWorld(true);
+    const screenCenter = new Vector3();
+    screenMesh.getWorldPosition(screenCenter);
+    const screenNormal = new Vector3(0, 0, 1).applyQuaternion(
+      screenMesh.getWorldQuaternion(new Quaternion()),
+    );
+    this.laptopFocusPose.position.copy(screenCenter).addScaledVector(screenNormal, 0.56);
+    const lookHelper = new PerspectiveCamera();
+    lookHelper.position.copy(this.laptopFocusPose.position);
+    lookHelper.lookAt(screenCenter);
+    this.laptopFocusPose.quaternion.copy(lookHelper.quaternion);
+
+    // Only highlight the metallic chassis so the screen texture stays crisp.
+    this.interactionSystem.register(
+      'interact_laptop',
+      'اللابتوب',
+      laptopMeshes,
+      [laptopMetalMat],
+      () => {
+        this.enterFocus('laptop');
+      },
+    );
   }
 
   private flushStaticBatches(): void {
@@ -1210,11 +1375,53 @@ export class WgRoomScene extends BaseScene {
   }
 
   public enter(): void {
+    this.focusPhase = 'explore';
+    this.activeFocusPose = null;
     this.playerController.resetPose();
+    this.eventBus.emit('input:mode', { mode: 'explore' });
+    this.eventBus.emit('focus:changed', { target: null });
   }
 
   public update(dtSeconds: number): void {
-    this.playerController.update(dtSeconds);
+    if (this.focusPhase === 'explore') {
+      this.playerController.update(dtSeconds);
+      this.interactionSystem.update();
+      return;
+    }
+
+    if (this.focusPhase === 'entering' && this.activeFocusPose) {
+      const done = this.lerpCameraToward(this.activeFocusPose, dtSeconds);
+      if (done) {
+        this.focusPhase = 'focused';
+      }
+      return;
+    }
+
+    if (this.focusPhase === 'exiting') {
+      const done = this.lerpCameraToward(this.savedExplorePose, dtSeconds);
+      if (done) {
+        this.focusPhase = 'explore';
+        this.activeFocusPose = null;
+        this.eventBus.emit('input:mode', { mode: 'explore' });
+      }
+    }
+  }
+
+  private lerpCameraToward(target: CameraPose, dtSeconds: number): boolean {
+    const t = 1 - Math.exp(-FOCUS_TRANSITION_SPEED * dtSeconds);
+    this.camera.position.lerp(target.position, t);
+    this.camera.quaternion.slerp(target.quaternion, t);
+
+    const posDistSq = this.camera.position.distanceToSquared(target.position);
+    const angleRemaining = this.camera.quaternion.angleTo(target.quaternion);
+
+    if (posDistSq <= FOCUS_POS_EPSILON_SQ && angleRemaining <= FOCUS_ROT_EPSILON) {
+      this.camera.position.copy(target.position);
+      this.camera.quaternion.copy(target.quaternion);
+      return true;
+    }
+
+    return false;
   }
 
   public resize(width: number, height: number): void {
@@ -1223,6 +1430,18 @@ export class WgRoomScene extends BaseScene {
   }
 
   public exit(): void {
-    // No transient per-frame listeners to remove in Step 1.1.
+    this.focusPhase = 'explore';
+    this.activeFocusPose = null;
+    this.eventBus.emit('focus:changed', { target: null });
+    this.eventBus.emit('input:mode', { mode: 'explore' });
+  }
+
+  public override dispose(): void {
+    this.interactionSystem.dispose();
+    for (const unsub of this.unsubs) {
+      unsub();
+    }
+    this.unsubs.length = 0;
+    super.dispose();
   }
 }

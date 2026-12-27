@@ -1,5 +1,21 @@
 import type { SceneId } from '../data/constants';
 
+export type InputMode = 'explore' | 'focus';
+
+export type InteractableId =
+  | 'interact_bed'
+  | 'interact_workbench'
+  | 'interact_door'
+  | 'interact_pc_slot'
+  | 'interact_laptop';
+
+export type FocusTarget = 'workbench' | 'laptop';
+
+export interface InteractTarget {
+  readonly id: InteractableId;
+  readonly label: string;
+}
+
 export interface PerfStatsPayload {
   readonly fps: number;
   readonly drawCalls: number;
@@ -16,6 +32,14 @@ export interface EventMap {
   'perf:toggle': undefined;
   'fullscreen:toggle': undefined;
   'input:reset': undefined;
+  'input:mode': { readonly mode: InputMode };
+  'interact:target': { readonly target: InteractTarget | null };
+  'interact:trigger': undefined;
+  'focus:changed': { readonly target: FocusTarget | null };
+  'focus:exit': undefined;
+  'bed:interact': undefined;
+  'door:interact': undefined;
+  'hud:toast': { readonly message: string };
 }
 
 type EventKey = keyof EventMap;

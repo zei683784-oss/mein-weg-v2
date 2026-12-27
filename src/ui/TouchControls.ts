@@ -75,6 +75,11 @@ export class TouchControls {
       eventBus.on('input:reset', () => {
         this.resetAllPointers();
       }),
+      eventBus.on('input:mode', ({ mode }) => {
+        if (mode !== 'explore') {
+          this.resetAllPointers();
+        }
+      }),
     );
   }
 
@@ -83,6 +88,11 @@ export class TouchControls {
   };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
+    // Ignore touch input entirely while in Focus mode.
+    if (this.input.getMode() !== 'explore') {
+      return;
+    }
+
     // Ignore touches that originate on HUD interactive controls.
     if (
       event.target instanceof Element &&

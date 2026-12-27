@@ -29,7 +29,7 @@ function bootstrap(): void {
   const hudRoot = new HudRoot(appRoot, eventBus, stateStore);
 
   sceneManager.register('boot', () => new BootTestScene());
-  sceneManager.register('wg-room', () => new WgRoomScene(inputManager));
+  sceneManager.register('wg-room', () => new WgRoomScene(inputManager, eventBus));
   engine.setResizeHandler((width, height) => {
     sceneManager.resize(width, height);
   });

@@ -1,4 +1,4 @@
-import type { EventBus } from './EventBus';
+import type { EventBus, InputMode } from './EventBus';
 
 export interface MoveVector {
   readonly x: number;
@@ -12,10 +12,12 @@ export interface LookDelta {
 
 /**
  * Single Source of Truth for player input.
- * TouchControls writes here; gameplay systems (e.g. PlayerController) only read from here
- * and never subscribe to pointer/touch/keyboard DOM events directly.
+ * Supports two modes documented in ARCHITECTURE.md:
+ * - 'explore': normal movement, drag look, and raycast targeting.
+ * - 'focus': joystick & camera look are immediately zeroed and locked.
  */
 export class InputManager {
+  private mode: InputMode = 'explore';
   private moveX = 0;
   private moveY = 0;
   private lookDeltaX = 0;
@@ -33,6 +35,9 @@ export class InputManager {
       eventBus.on('input:reset', () => {
         this.resetAll();
       }),
+      eventBus.on('input:mode', ({ mode }) => {
+        this.setMode(mode);
+      }),
     );
 
     window.addEventListener('keydown', this.handleKeyDown);
@@ -40,7 +45,23 @@ export class InputManager {
     window.addEventListener('blur', this.handleWindowBlur);
   }
 
+  public getMode(): InputMode {
+    return this.mode;
+  }
+
+  public setMode(mode: InputMode): void {
+    if (this.mode === mode) {
+      return;
+    }
+
+    this.mode = mode;
+    this.resetAll();
+  }
+
   public setMove(x: number, y: number): void {
+    if (this.mode !== 'explore') {
+      return;
+    }
     this.moveX = Math.max(-1, Math.min(1, x));
     this.moveY = Math.max(-1, Math.min(1, y));
   }
@@ -51,11 +72,18 @@ export class InputManager {
   }
 
   public addLookDelta(dx: number, dy: number): void {
+    if (this.mode !== 'explore') {
+      return;
+    }
     this.lookDeltaX += dx;
     this.lookDeltaY += dy;
   }
 
   public getMove(): MoveVector {
+    if (this.mode !== 'explore') {
+      return { x: 0, y: 0 };
+    }
+
     let x = this.moveX;
     let y = this.moveY;
 
@@ -81,6 +109,12 @@ export class InputManager {
   }
 
   public consumeLookDelta(): LookDelta {
+    if (this.mode !== 'explore') {
+      this.lookDeltaX = 0;
+      this.lookDeltaY = 0;
+      return { dx: 0, dy: 0 };
+    }
+
     const dx = this.lookDeltaX;
     const dy = this.lookDeltaY;
     this.lookDeltaX = 0;
@@ -97,6 +131,10 @@ export class InputManager {
   }
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (this.mode !== 'explore') {
+      return;
+    }
+
     if (
       event.code === 'KeyW' ||
       event.code === 'KeyA' ||
