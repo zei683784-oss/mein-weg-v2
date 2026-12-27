@@ -92,46 +92,47 @@ mein-weg-v2/
 
 > **قاعدة ملزمة:** أي حدث جديد يُضاف في `EventBus.ts` يجب توثيقه هنا باسمه ونوع حمولته ووصفه المختصر قبل اعتماده.
 
-| الحدث                  | نوع الحمولة (<bdi>Payload</bdi>)                                 | الوصف المختصر                                                         | الخطوة |
-| ---------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------- | ------ |
-| `scene:request`        | `{ sceneId: SceneId }`                                           | طلب الانتقال الآمن إلى مشهد آخر عبر `SceneManager`                    | 0.2    |
-| `app:visibility`       | `{ hidden: boolean }`                                            | إشعار عند انتقال التطبيق للخلفية أو العودة (`visibilitychange`)       | 0.2    |
-| `perf:stats`           | `{ fps: number; drawCalls: number; triangles: number }`          | تحديث إحصاءات الأداء المخنّقة (`~4 Hz`) لعرضها في `PerfOverlay`        | 0.2    |
-| `perf:toggle`          | `undefined`                                                      | إظهار/إخفاء لوحة مراقبة الأداء                                        | 0.2    |
-| `fullscreen:toggle`    | `undefined`                                                      | طلب الدخول/الخروج من وضع <bdi>Fullscreen</bdi>                        | 0.2    |
-| `input:reset`          | `undefined`                                                      | تصفير فوري للجويستيك وتدوير الكاميرا لمنع علق الحركة                  | 1.2    |
-| `input:mode`           | `{ mode: InputMode }`                                            | تبديل وضع الإدخال بين `explore` (لعب حر) و`focus` (تركيز)             | 1.3    |
-| `interact:target`      | `{ target: InteractTarget \| null }`                             | تحديث العنصر التفاعلي المصوّب عليه ضمن مدى `2.4m`                      | 1.3    |
-| `interact:trigger`     | `undefined`                                                      | تنفيذ التفاعل مع العنصر المصوّب عليه حالياً                             | 1.3    |
-| `focus:changed`        | `{ target: FocusTarget \| null }`                                | إشعار `HudRoot` بحالة كاميرا التركيز (`workbench` / `laptop`)         | 1.3    |
-| `focus:exit`           | `undefined`                                                      | طلب الخروج السلس من وضع التركيز والعودة لمنظور الشخص الأول            | 1.3    |
-| `bed:interact`         | `undefined`                                                      | تفاعل مبدئي مع السرير (تمهيد لمنطق النوم في الخطوة 1.5)               | 1.3    |
-| `door:interact`        | `undefined`                                                      | تفاعل مبدئي مع الباب (تمهيد للخروج والمدينة في <bdi>M3</bdi>)         | 1.3    |
-| `hud:toast`            | `{ message: string }`                                            | عرض رسالة مؤقتة قصيرة في `HudRoot`                                    | 1.3    |
-| `repair:toggleCover`   | `undefined`                                                      | طلب فتح أو إغلاق الغطاء الجانبي لكيس الـ <bdi>PC</bdi>                | 1.4a   |
-| `repair:inspectPart`   | `{ part: RepairPartId }`                                         | فحص قطعة داخل الكيس وعرض اسمها وتلميحها دون كشف مباشر للعطل           | 1.4a   |
-| `repair:removePart`    | `{ part: RepairPartId }`                                         | طلب فك قطعة من الكيس ونقلها لبساط <bdi>ESD</bdi> إن كانت العاطلة      | 1.4a   |
-| `repair:partRemoved`   | `{ part: RepairPartId }`                                         | إشعار بنجاح فك القطعة العاطلة ونقلها إلى بساط <bdi>ESD</bdi>          | 1.4a   |
-| `repair:partInstalled` | `{ part: RepairPartId }`                                         | إشعار بنجاح تركيب القطعة البديلة داخل الكيس (مخطط لـ `1.4b`)          | 1.4b   |
-| `repair:completed`     | `{ jobId: string; rewardEur: number }`                           | إشعار بإتمام الصيانة والإقلاع بنجاح وإضافة الأجر (`0-Button Money`)   | 1.4b   |
-| `repair:failedAttempt` | `{ reason: RepairFailReason; part: RepairPartId }`               | إشعار بمحاولة خاطئة (فك قطعة سليمة أو قطعة بديلة خاطئة)               | 1.4a   |
-| `repair:reset`         | `undefined`                                                      | إعادة المهمة الحالية غير المنتهية لحالتها الأولى (`?debug=1` فقط)     | 1.4a   |
-| `repair:hint`          | `{ label: string; part: RepairPartId }`                          | إرسال اسم ومواصفة القطعة المفحوصة/المختارة بالعربية مع <bdi>bdi</bdi> | 1.4a   |
-| `repair:selectSpare`   | `{ spareIndex: number }`                                         | اختيار/رفع قطعة بديلة من صندوق قطع الغيار على الطاولة                 | 1.4b   |
-| `repair:installPart`   | `{ part: RepairPartId }`                                         | محاولة تركيب القطعة المختارة في مكان العطل داخل الكيس                 | 1.4b   |
-| `repair:powerOn`       | `undefined`                                                      | الضغط على زر تشغيل الكيس لاختبار الإقلاع (<bdi>BIOS / Boot</bdi>)     | 1.4b   |
-| `repair:spawnNext`     | `undefined`                                                      | وصول الزبون التالي (مرتبط بدورة اليوم في 1.5 أو زر `?debug=1`)        | 1.4c   |
-| `story:toggleNebenjob` | `undefined`                                                      | تبديل بوابة `story.nebenjobUnlocked` للاختبار فقط (`?debug=1`)        | 1.4b   |
-| `day:sleepRequested`   | `undefined`                                                      | طلب النوم عند التفاعل مع السرير `interact_bed`                        | 1.5    |
-| `day:ended`            | `{ day: number; earningsEur: number; repairsCompleted: number }` | إشعار بانتهاء اليوم قبل فتح `Tagesbericht` وحفظ التقدم                | 1.5    |
-| `report:open`          | `{ day: number }`                                                | فتح دفتر `Tagesbericht` ثلاثي الأبعاد مع طبقة <bdi>DOM</bdi>          | 1.5    |
-| `report:close`         | `undefined`                                                      | إغلاق التقرير والانتقال إلى اليوم الجديد (`08:00`) وحفظه فوراً         | 1.5    |
-| `save:written`         | `{ schemaVersion: number }`                                      | إشعار بنجاح كتابة الحفظ داخل `localStorage`                           | 1.5    |
-| `save:reset`           | `undefined`                                                      | مسح الحفظ وإعادة تحميل الصفحة (مخصص فقط لزر الاختبار خلف `?debug=1`)  | 1.5    |
+| الحدث                   | نوع الحمولة (<bdi>Payload</bdi>)                                 | الوصف المختصر                                                                 | الخطوة |
+| ----------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------ |
+| `scene:request`         | `{ sceneId: SceneId }`                                           | طلب الانتقال الآمن إلى مشهد آخر عبر `SceneManager`                            | 0.2    |
+| `app:visibility`        | `{ hidden: boolean }`                                            | إشعار عند انتقال التطبيق للخلفية أو العودة (`visibilitychange`)               | 0.2    |
+| `perf:stats`            | `{ fps: number; drawCalls: number; triangles: number }`          | تحديث إحصاءات الأداء المخنّقة (`~4 Hz`) لعرضها في `PerfOverlay`                | 0.2    |
+| `perf:toggle`           | `undefined`                                                      | إظهار/إخفاء لوحة مراقبة الأداء                                                | 0.2    |
+| `fullscreen:toggle`     | `undefined`                                                      | طلب الدخول/الخروج من وضع <bdi>Fullscreen</bdi>                                | 0.2    |
+| `input:reset`           | `undefined`                                                      | تصفير فوري للجويستيك وتدوير الكاميرا لمنع علق الحركة                          | 1.2    |
+| `input:mode`            | `{ mode: InputMode }`                                            | تبديل وضع الإدخال بين `explore` (لعب حر) و`focus` (تركيز)                     | 1.3    |
+| `interact:target`       | `{ target: InteractTarget \| null }`                             | تحديث العنصر التفاعلي المصوّب عليه ضمن مدى `2.4m`                              | 1.3    |
+| `interact:trigger`      | `undefined`                                                      | تنفيذ التفاعل مع العنصر المصوّب عليه حالياً                                     | 1.3    |
+| `focus:changed`         | `{ target: FocusTarget \| null }`                                | إشعار `HudRoot` بحالة كاميرا التركيز (`workbench` / `laptop`)                 | 1.3    |
+| `focus:exit`            | `undefined`                                                      | طلب الخروج السلس من وضع التركيز والعودة لمنظور الشخص الأول                    | 1.3    |
+| `bed:interact`          | `undefined`                                                      | تفاعل مبدئي مع السرير (تمهيد لمنطق النوم في الخطوة 1.5)                       | 1.3    |
+| `door:interact`         | `undefined`                                                      | تفاعل مبدئي مع الباب (تمهيد للخروج والمدينة في <bdi>M3</bdi>)                 | 1.3    |
+| `hud:toast`             | `{ message: string }`                                            | عرض رسالة مؤقتة قصيرة في `HudRoot`                                            | 1.3    |
+| `repair:toggleCover`    | `undefined`                                                      | طلب فتح أو إغلاق الغطاء الجانبي لكيس الـ <bdi>PC</bdi>                        | 1.4a   |
+| `repair:inspectPart`    | `{ part: RepairPartId }`                                         | فحص قطعة داخل الكيس وعرض اسمها وتلميحها دون كشف مباشر للعطل                   | 1.4a   |
+| `repair:removePart`     | `{ part: RepairPartId }`                                         | طلب فك قطعة من الكيس ونقلها لبساط <bdi>ESD</bdi> إن كانت العاطلة              | 1.4a   |
+| `repair:partRemoved`    | `{ part: RepairPartId }`                                         | إشعار بنجاح فك القطعة العاطلة ونقلها إلى بساط <bdi>ESD</bdi>                  | 1.4a   |
+| `repair:partInstalled`  | `{ part: RepairPartId }`                                         | إشعار بنجاح تركيب القطعة البديلة داخل الكيس (مخطط لـ `1.4b`)                  | 1.4b   |
+| `repair:completed`      | `{ jobId: string; rewardEur: number }`                           | إشعار بإتمام الصيانة والإقلاع بنجاح وإضافة الأجر (`0-Button Money`)           | 1.4b   |
+| `repair:failedAttempt`  | `{ reason: RepairFailReason; part: RepairPartId }`               | إشعار بمحاولة خاطئة (فك قطعة سليمة أو قطعة بديلة خاطئة)                       | 1.4a   |
+| `repair:reset`          | `undefined`                                                      | إعادة المهمة غير المنتهية لحالتها الأولى للاعب العادي (بدون أجر أو ترجيع وقت) | 1.5b   |
+| `repair:toggleHitboxes` | `undefined`                                                      | إظهار/إخفاء مناطق اللمس غير المرئية (`?debug=1` فقط)                          | 1.5b   |
+| `repair:hint`           | `{ label: string; part: RepairPartId }`                          | إرسال اسم ومواصفة القطعة المفحوصة/المختارة بالعربية مع <bdi>bdi</bdi>         | 1.4a   |
+| `repair:selectSpare`    | `{ spareIndex: number }`                                         | اختيار/رفع قطعة بديلة من صندوق قطع الغيار على الطاولة                         | 1.4b   |
+| `repair:installPart`    | `{ part: RepairPartId }`                                         | محاولة تركيب القطعة المختارة في مكان العطل داخل الكيس                         | 1.4b   |
+| `repair:powerOn`        | `undefined`                                                      | الضغط على زر تشغيل الكيس لاختبار الإقلاع (<bdi>BIOS / Boot</bdi>)             | 1.4b   |
+| `repair:spawnNext`      | `undefined`                                                      | وصول الزبون التالي (مرتبط بدورة اليوم في 1.5 أو زر `?debug=1`)                | 1.4c   |
+| `story:toggleNebenjob`  | `undefined`                                                      | تبديل بوابة `story.nebenjobUnlocked` للاختبار فقط (`?debug=1`)                | 1.4b   |
+| `day:sleepRequested`    | `undefined`                                                      | طلب النوم عند التفاعل مع السرير `interact_bed`                                | 1.5    |
+| `day:ended`             | `{ day: number; earningsEur: number; repairsCompleted: number }` | إشعار بانتهاء اليوم قبل فتح `Tagesbericht` وحفظ التقدم                        | 1.5    |
+| `report:open`           | `{ day: number }`                                                | فتح دفتر `Tagesbericht` ثلاثي الأبعاد مع طبقة <bdi>DOM</bdi>                  | 1.5    |
+| `report:close`          | `undefined`                                                      | إغلاق التقرير والانتقال إلى اليوم الجديد (`08:00`) وحفظه فوراً                 | 1.5    |
+| `save:written`          | `{ schemaVersion: number }`                                      | إشعار بنجاح كتابة الحفظ داخل `localStorage`                                   | 1.5    |
+| `save:reset`            | `undefined`                                                      | مسح الحفظ وإعادة تحميل الصفحة (مخصص فقط لزر الاختبار خلف `?debug=1`)          | 1.5    |
 
 ### آلة حالات مهمة الصيانة (`activeRepair.phase`)
 
-> مصدر الحقيقة الوحيد في `StateStore` كـ <bdi>JSON</bdi> صافٍ؛ لا تُنفَّذ أي خطوة خارج مرحلتها. **وصول الزبائن مرتبط بدورة اليوم لا بمؤقت حقيقي** (تُفرغ الطاولة بعد الدفع، ويصل الزبون التالي مع اليوم الجديد بحد أقصى `MAX_CUSTOMERS_PER_DAY = 1`، أو عبر `repair:spawnNext` خلف `?debug=1`).
+> مصدر الحقيقة الوحيد في `StateStore` كـ <bdi>JSON</bdi> صافٍ؛ لا تُنفَّذ أي خطوة خارج مرحلتها. **حركة الغطاء الجانبي:** باب بمفصل عمودي على الحافة اليسرى يفتح للخارج واليسار (`~102°`) بهامش فوق سطح الطاولة/بساط <bdi>ESD</bdi> وبدون اختراق أي جسم، ويُغلق بعكس مسار الفتح تماماً. **وصول الزبائن مرتبط بدورة اليوم لا بمؤقت حقيقي.** **زر `إعادة المهمة`** متاح للاعب العادي بجانب `رجوع` في وضع <bdi>Focus</bdi> للمهمة غير المنتهية فقط (لا يعطي ولا يعيد دفع أجر، ولا يرجّع الوقت).
 
 `cover_closed` → `cover_open` → `part_removed` → `part_installed` → `cover_closed_after` → `boot_success` → `paid`
 

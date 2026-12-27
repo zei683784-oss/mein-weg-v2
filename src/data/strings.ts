@@ -21,5 +21,7 @@ export const STEP_15_STRINGS = {
   morningToastWaitingCustomer: 'صباح جديد (08:00) — الزبون السابق ما زال ينتظر',
   morningToastNoCustomer: 'صباح جديد (08:00)',
   debugClearSaveButton: 'مسح الحفظ',
+  debugShowHitboxesButton: 'عرض مناطق اللمس',
+  debugHideHitboxesButton: 'إخفاء مناطق اللمس',
   saveCorruptBackupToast: 'تعذّر قراءة الحفظ السابق؛ تم حفظ نسخة احتياطية والبدء من جديد',
 } as const;

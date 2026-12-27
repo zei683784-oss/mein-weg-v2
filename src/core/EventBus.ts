@@ -65,6 +65,7 @@ export interface EventMap {
     readonly part: RepairPartId;
   };
   'repair:reset': undefined;
+  'repair:toggleHitboxes': undefined;
   'repair:hint': { readonly label: string; readonly part: RepairPartId };
   'story:toggleNebenjob': undefined;
   'day:sleepRequested': undefined;

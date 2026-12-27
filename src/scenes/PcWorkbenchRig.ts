@@ -36,12 +36,12 @@ interface PartEntry {
   readonly baseRotX: number;
   readonly removedRotX: number;
   shakeTimer: number;
-  snapPulseTimer: number;
 }
 
 interface SpareSlotEntry {
   readonly index: number;
   readonly mesh: Mesh;
+  readonly hitboxMesh: Mesh;
   readonly material: MeshStandardMaterial;
   readonly basePos: Vector3;
   readonly liftedPos: Vector3;
@@ -66,10 +66,39 @@ const HEALTHY_TINT_COLOR = new Color('#ffffff');
 const REMOVED_DEAD_TINT = new Color('#8c96a3');
 
 const ANIM_SPEED = 7.6;
-const COVER_SLIDE_SPEED = 2.6;
+const DOOR_SWING_SPEED = 2.6;
+/** Opens outward (+Z) and left (-X) around the vertical left hinge (~102 deg). */
+const DOOR_OPEN_ANGLE_RAD = -1.78;
 const SHAKE_DURATION = 0.36;
 const SNAP_PULSE_DURATION = 0.28;
-const SPARE_SLOT_COUNT = 5;
+
+// Spacious 2x3 grid coordinates inside slotGroup local space (right edge of desk = +0.495)
+const TRAY_CENTER_X = 0.365;
+const TRAY_CENTER_Z = 0.03;
+const SPARE_GRID_COORDS: readonly (readonly [number, number])[] = [
+  [0.31, -0.105], // back-left
+  [0.42, -0.105], // back-right
+  [0.31, 0.025], // mid-left
+  [0.42, 0.025], // mid-right
+  [0.365, 0.155], // front-center
+];
+
+function getTrayScaleForPart(part: RepairPartId): number {
+  switch (part) {
+    case 'gpu':
+      return 0.4;
+    case 'psu':
+      return 0.46;
+    case 'ram':
+      return 0.56;
+    case 'ssd':
+      return 0.56;
+  }
+}
+
+function isDebugModeEnabled(): boolean {
+  return new URLSearchParams(window.location.search).get('debug') === '1';
+}
 
 function createMergedGeometry(
   batch: ColorGeometryBatch,
@@ -86,11 +115,9 @@ function createMergedGeometry(
 }
 
 /**
- * Reusable 3D PC tower, side cover, 4 internal components, 3D power button,
- * compact BIOS boot monitor (single reused CanvasTexture), ghost install target,
- * and 5-slot Spare Parts Tray reusing pre-built geometries across all jobs.
- * Removed faulty parts remain permanently on the ESD mat; installed spare meshes
- * themselves move and snap into the PC bay (strict identity separation).
+ * Reusable 3D PC tower, left-hinged side door (~102 deg outward-left), 4 internal parts,
+ * 3D power button, BIOS boot monitor (single CanvasTexture), ghost install target,
+ * and spacious 2x3 Spare Parts Tray with non-overlapping invisible hitboxes (0 extra Draw Calls).
  * Zero direct DOM pointer listeners; all gestures come from InputManager.
  */
 export class PcWorkbenchRig {
@@ -114,8 +141,13 @@ export class PcWorkbenchRig {
   private readonly partGeometries: Record<RepairPartId, BufferGeometry>;
   private readonly unsubs: (() => void)[] = [];
 
+  private readonly sideCoverPivot = new Group();
   private readonly sideCoverMesh: Mesh;
-  private coverProgress = 0;
+  private readonly sideCoverHitbox: Mesh;
+  private readonly spareHitboxMat: MeshBasicMaterial;
+  private readonly coverHitboxMat: MeshBasicMaterial;
+  private doorProgress = 0;
+  private hitboxesDebugVisible = false;
 
   private readonly faultLedMesh: Mesh;
   private readonly faultLedMat: MeshStandardMaterial;
@@ -150,7 +182,27 @@ export class PcWorkbenchRig {
     this.group.name = 'pc_workbench_rig';
 
     this.raycaster.near = 0.05;
-    this.raycaster.far = 2.6;
+    this.raycaster.far = 3.0;
+
+    // Invisible materials (material.visible = false skips WebGL draw call while staying raycastable!)
+    this.spareHitboxMat = tracker.track(
+      new MeshBasicMaterial({
+        color: '#22d3ee',
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        visible: false,
+      }),
+    );
+    this.coverHitboxMat = tracker.track(
+      new MeshBasicMaterial({
+        color: '#f59e0b',
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+        visible: false,
+      }),
+    );
 
     // Pre-build reusable part geometries once for both PC bay and Spare Parts Tray.
     this.partGeometries = {
@@ -160,16 +212,15 @@ export class PcWorkbenchRig {
       psu: createMergedGeometry(this.createPsuGeometry(), tracker, 'geo_part_psu'),
     };
 
-    // 1. Static ATX tower chassis, monitor housing & spare tray base batched
+    // 1. Static ATX tower chassis, monitor housing & 2x3 spare tray base batched
+    // (tray base & walls are NEVER added to focusTargets so they cannot block spare raycasts!)
     const towerCenterZ = -0.09;
     const matteBatch = new ColorGeometryBatch();
-    // Motherboard PCB
     matteBatch.addBox({
       size: [0.32, 0.27, 0.012],
       pos: [0.04, 0.19, towerCenterZ - 0.06],
       color: '#1b3b34',
     });
-    // CPU cooler & VRM
     matteBatch.addBox({
       size: [0.08, 0.08, 0.042],
       pos: [0.01, 0.23, towerCenterZ - 0.032],
@@ -199,32 +250,30 @@ export class PcWorkbenchRig {
       rot: [0, 0.34, 0],
       color: '#334155',
     });
-    // Spare Parts Tray base on right side of ESD mat (clear of lamp, laptop & mug)
-    const trayX = 0.355;
-    const trayZ = 0.01;
+    // Spacious 2x3 Spare Parts Tray strictly inside workbench right margin (X: 0.250..0.480, Z: -0.170..0.230)
     matteBatch.addBox({
-      size: [0.21, 0.018, 0.42],
-      pos: [trayX, 0.009, trayZ],
+      size: [0.23, 0.014, 0.4],
+      pos: [TRAY_CENTER_X, 0.007, TRAY_CENTER_Z],
       color: '#2c3e50',
     });
     matteBatch.addBox({
-      size: [0.012, 0.032, 0.42],
-      pos: [trayX - 0.1, 0.024, trayZ],
+      size: [0.01, 0.022, 0.4],
+      pos: [TRAY_CENTER_X - 0.11, 0.018, TRAY_CENTER_Z],
       color: '#475569',
     });
     matteBatch.addBox({
-      size: [0.012, 0.032, 0.42],
-      pos: [trayX + 0.1, 0.024, trayZ],
+      size: [0.01, 0.022, 0.4],
+      pos: [TRAY_CENTER_X + 0.11, 0.018, TRAY_CENTER_Z],
       color: '#475569',
     });
     matteBatch.addBox({
-      size: [0.21, 0.032, 0.012],
-      pos: [trayX, 0.024, trayZ - 0.204],
+      size: [0.23, 0.022, 0.01],
+      pos: [TRAY_CENTER_X, 0.018, TRAY_CENTER_Z - 0.195],
       color: '#475569',
     });
     matteBatch.addBox({
-      size: [0.21, 0.032, 0.012],
-      pos: [trayX, 0.024, trayZ + 0.204],
+      size: [0.23, 0.022, 0.01],
+      pos: [TRAY_CENTER_X, 0.018, TRAY_CENTER_Z + 0.195],
       color: '#475569',
     });
 
@@ -271,6 +320,18 @@ export class PcWorkbenchRig {
       pos: [-0.12, 0.118, towerCenterZ],
       color: '#334155',
     });
+    // Left vertical hinge knuckles on front-left edge of case
+    metalBatch.addBox({
+      size: [0.018, 0.036, 0.018],
+      pos: [-0.228, 0.075, -0.004],
+      color: '#94a3b8',
+    });
+    metalBatch.addBox({
+      size: [0.018, 0.036, 0.018],
+      pos: [-0.228, 0.275, -0.004],
+      color: '#94a3b8',
+    });
+    // Case rubber feet
     metalBatch.addBox({
       size: [0.04, 0.01, 0.04],
       pos: [-0.19, 0.005, towerCenterZ - 0.05],
@@ -340,14 +401,21 @@ export class PcWorkbenchRig {
     this.powerButtonMesh.name = 'pc_power_button';
     this.powerButtonMesh.position.set(0.145, 0.352, towerCenterZ + 0.05);
     this.group.add(this.powerButtonMesh);
-    this.focusTargets.push(this.powerButtonMesh);
 
-    // 4. Removable side cover
+    // 4. Left-hinged side door pivot (bottom edge = 0.172 - 0.163 = 0.009 -> 3mm above ESD mat, 9mm above desk)
+    this.sideCoverPivot.name = 'pc_side_cover_pivot';
+    this.sideCoverPivot.position.set(-0.225, 0.172, -0.001);
+    this.group.add(this.sideCoverPivot);
+
     const coverBatch = new ColorGeometryBatch();
-    coverBatch.addBox({ size: [0.45, 0.326, 0.014], pos: [0, 0, 0], color: '#3b4758' });
+    coverBatch.addBox({
+      size: [0.45, 0.326, 0.014],
+      pos: [0.225, 0, 0],
+      color: '#3b4758',
+    });
     coverBatch.addBox({
       size: [0.018, 0.14, 0.022],
-      pos: [0.185, 0, 0.008],
+      pos: [0.41, 0, 0.008],
       color: '#64748b',
     });
     const coverMat = tracker.track(baseMetalMat.clone());
@@ -362,72 +430,47 @@ export class PcWorkbenchRig {
       throw new Error('Failed to build PC side cover mesh');
     }
     this.sideCoverMesh = coverMesh;
-    this.applyCoverTransform(0);
-    this.group.add(this.sideCoverMesh);
-    this.focusTargets.push(this.sideCoverMesh);
+    this.sideCoverPivot.add(this.sideCoverMesh);
     this.exploreRaycastMeshes.push(this.sideCoverMesh);
 
-    // 5. Four reusable internal PC parts
-    this.registerPart(
-      tracker,
-      baseMetalMat,
-      'ram',
-      new Vector3(0.115, 0.225, towerCenterZ - 0.02),
-      new Vector3(-0.14, 0.022, 0.14),
-      new Vector3(0, 0.055, 0.024),
-      0,
-      -Math.PI / 2,
-    );
-    this.registerPart(
-      tracker,
-      baseMetalMat,
-      'gpu',
-      new Vector3(-0.025, 0.148, towerCenterZ + 0.005),
-      new Vector3(0.03, 0.034, 0.16),
-      new Vector3(0.065, 0.02, 0.044),
-      0,
-      0,
-    );
-    this.registerPart(
-      tracker,
-      baseMetalMat,
-      'ssd',
-      new Vector3(0.135, 0.068, towerCenterZ - 0.005),
-      new Vector3(0.17, 0.02, 0.15),
-      new Vector3(0, 0.026, 0.022),
-      0,
-      -Math.PI / 2,
-    );
-    this.registerPart(
-      tracker,
-      baseMetalMat,
-      'psu',
-      new Vector3(-0.12, 0.068, towerCenterZ + 0.005),
-      new Vector3(-0.05, 0.052, 0.15),
-      new Vector3(0.045, 0.032, 0.06),
-      0,
-      0,
-    );
+    const coverHitGeo = tracker.track(new BoxGeometry(0.47, 0.34, 0.036));
+    this.sideCoverHitbox = new Mesh(coverHitGeo, this.coverHitboxMat);
+    this.sideCoverHitbox.name = 'pc_side_cover_hitbox';
+    this.sideCoverHitbox.position.set(0.225, 0, 0.004);
+    this.sideCoverPivot.add(this.sideCoverHitbox);
 
-    // 6. Five reusable Spare Parts Tray slots (zero allocations per job)
-    for (let i = 0; i < SPARE_SLOT_COUNT; i += 1) {
-      const slotZ = trayZ - 0.15 + i * 0.075;
+    // 5. Five reusable Spare Parts Tray slots (2x3 spacious grid, non-overlapping hitboxes anchored in tray!)
+    const spareHitGeo = tracker.track(new BoxGeometry(0.094, 0.048, 0.088));
+    for (let i = 0; i < SPARE_GRID_COORDS.length; i += 1) {
+      const coord = SPARE_GRID_COORDS[i];
+      if (!coord) {
+        continue;
+      }
+      const [sx, sz] = coord;
       const mat = tracker.track(baseMetalMat.clone());
       const mesh = new Mesh(this.partGeometries.ram, mat);
       mesh.name = `spare_part_${String(i)}`;
-      mesh.scale.setScalar(0.62);
+      mesh.scale.setScalar(0.56);
       mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(trayX, 0.034, slotZ);
+      mesh.position.set(sx, 0.03, sz);
       this.group.add(mesh);
-      this.focusTargets.push(mesh);
-      this.objectToSpareIndex.set(mesh, i);
+
+      const hitboxMesh = new Mesh(spareHitGeo, this.spareHitboxMat);
+      hitboxMesh.name = `spare_hitbox_${String(i)}`;
+      hitboxMesh.position.set(sx, 0.038, sz);
+      this.group.add(hitboxMesh);
+
+      // Spare hitboxes ALWAYS have top priority in raycast!
+      this.focusTargets.push(hitboxMesh);
+      this.objectToSpareIndex.set(hitboxMesh, i);
 
       this.spareSlots.push({
         index: i,
         mesh,
+        hitboxMesh,
         material: mat,
-        basePos: new Vector3(trayX, 0.034, slotZ),
-        liftedPos: new Vector3(trayX, 0.095, slotZ + 0.015),
+        basePos: new Vector3(sx, 0.03, sz),
+        liftedPos: new Vector3(sx, 0.068, sz),
         baseColor: new Color('#ffffff'),
         decoyColor: new Color('#d6b87c'),
         goodColor: new Color('#bbf7d0'),
@@ -438,6 +481,51 @@ export class PcWorkbenchRig {
         snapPulseTimer: 0,
       });
     }
+
+    // Power button & hinged cover hitbox added after spare hitboxes
+    this.focusTargets.push(this.powerButtonMesh, this.sideCoverHitbox);
+
+    // 6. Four reusable internal PC parts (removed faulty parking zone is safely OUTSIDE door swing arc!)
+    this.registerPart(
+      tracker,
+      baseMetalMat,
+      'ram',
+      new Vector3(0.115, 0.225, towerCenterZ - 0.02),
+      new Vector3(-0.44, 0.022, 0.06),
+      new Vector3(0, 0.055, 0.024),
+      0,
+      -Math.PI / 2,
+    );
+    this.registerPart(
+      tracker,
+      baseMetalMat,
+      'gpu',
+      new Vector3(-0.025, 0.148, towerCenterZ + 0.005),
+      new Vector3(-0.47, 0.028, 0.11),
+      new Vector3(0.065, 0.02, 0.044),
+      0,
+      0,
+    );
+    this.registerPart(
+      tracker,
+      baseMetalMat,
+      'ssd',
+      new Vector3(0.135, 0.068, towerCenterZ - 0.005),
+      new Vector3(-0.43, 0.016, 0.06),
+      new Vector3(0, 0.026, 0.022),
+      0,
+      -Math.PI / 2,
+    );
+    this.registerPart(
+      tracker,
+      baseMetalMat,
+      'psu',
+      new Vector3(-0.12, 0.068, towerCenterZ + 0.005),
+      new Vector3(-0.45, 0.052, 0.12),
+      new Vector3(0.045, 0.032, 0.06),
+      0,
+      0,
+    );
 
     // 7. Single ghost install target box shown at empty faulty bay when spare is selected
     const guideGeo = tracker.track(new BoxGeometry(0.14, 0.09, 0.09));
@@ -509,26 +597,60 @@ export class PcWorkbenchRig {
           }
         }
       }),
+      this.eventBus.on('repair:toggleHitboxes', () => {
+        if (!isDebugModeEnabled()) {
+          return;
+        }
+        this.hitboxesDebugVisible = !this.hitboxesDebugVisible;
+        this.spareHitboxMat.visible = this.hitboxesDebugVisible;
+        this.coverHitboxMat.visible = this.hitboxesDebugVisible;
+      }),
     );
   }
 
   /**
-   * Physically valid 2-phase cover path (exact reverse when closing):
-   * - progress 0.00 -> 0.45: pull straight OUTWARD (+Z) clearing case and all parts
-   * - progress 0.45 -> 1.00: lift straight UP above tower top and power button
+   * Debug-only raycast self-check run when workbench Focus settles (?debug=1).
+   * Fires a ray from camera directly to every un-installed spare hitbox center.
    */
-  private applyCoverTransform(progress: number): void {
-    const p = Math.max(0, Math.min(1, progress));
-    if (p <= 0.45) {
-      const t = p / 0.45;
-      this.sideCoverMesh.position.set(0, 0.176, 0.002 + t * 0.16);
-      this.sideCoverMesh.rotation.x = 0;
+  public runHitboxSelfCheck(): void {
+    if (!isDebugModeEnabled() || !this.group.visible || !this.activeJob) {
       return;
     }
 
-    const t = (p - 0.45) / 0.55;
-    this.sideCoverMesh.position.set(0, 0.176 + t * 0.348, 0.162 - t * 0.022);
-    this.sideCoverMesh.rotation.x = -t * 0.32;
+    this.group.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld(true);
+
+    const blocked: number[] = [];
+    for (const slot of this.spareSlots) {
+      const installedHere =
+        this.activeJob.installedSpareId !== null &&
+        slot.spareId === this.activeJob.installedSpareId;
+      if (!slot.mesh.visible || installedHere) {
+        continue;
+      }
+
+      slot.hitboxMesh.getWorldPosition(this.tempVec);
+      this.tempVec.project(this.camera);
+      this.ndc.set(this.tempVec.x, this.tempVec.y);
+      this.raycaster.setFromCamera(this.ndc, this.camera);
+
+      this.hits.length = 0;
+      this.raycaster.intersectObjects(this.focusTargets, false, this.hits);
+      const firstHit = this.hits[0];
+      if (firstHit?.object !== slot.hitboxMesh) {
+        blocked.push(slot.index);
+        console.warn(
+          `[HitboxSelfCheck] Spare slot ${String(slot.index)} occluded by:`,
+          firstHit?.object.name ?? 'none',
+        );
+      }
+    }
+
+    if (blocked.length > 0) {
+      this.eventBus.emit('hud:toast', {
+        message: `تحذير: قطع محجوبة في الصندوق (${blocked.join(', ')})`,
+      });
+    }
   }
 
   private drawMonitorScreen(mode: 'idle' | 'ok'): void {
@@ -642,7 +764,6 @@ export class PcWorkbenchRig {
       baseRotX,
       removedRotX,
       shakeTimer: 0,
-      snapPulseTimer: 0,
     });
   }
 
@@ -655,21 +776,23 @@ export class PcWorkbenchRig {
       }
       if (!option) {
         slot.mesh.visible = false;
+        slot.hitboxMesh.visible = false;
         slot.spareId = '';
         continue;
       }
 
       slot.mesh.visible = true;
+      slot.hitboxMesh.visible = true;
       slot.spareId = option.spareId;
       slot.partId = option.part;
       slot.isWrongSpecDecoy = option.isWrongSpecDecoy;
       slot.shakeTimer = 0;
       slot.snapPulseTimer = 0;
-      // Swap geometry in place — zero new geometries or allocations across jobs.
       slot.mesh.geometry = this.partGeometries[option.part];
-      slot.mesh.scale.setScalar(option.part === 'gpu' ? 0.56 : 0.62);
+      slot.mesh.scale.setScalar(getTrayScaleForPart(option.part));
       slot.mesh.position.copy(slot.basePos);
       slot.mesh.rotation.x = -Math.PI / 2;
+      slot.hitboxMesh.position.set(slot.basePos.x, 0.038, slot.basePos.z);
       slot.material.color.copy(
         option.isWrongSpecDecoy ? slot.decoyColor : slot.baseColor,
       );
@@ -720,8 +843,8 @@ export class PcWorkbenchRig {
     this.drawMonitorScreen(isBooted ? 'ok' : 'idle');
 
     if (snapImmediately || jobChanged) {
-      this.coverProgress = isCoverOpen ? 1 : 0;
-      this.applyCoverTransform(this.coverProgress);
+      this.doorProgress = isCoverOpen ? 1 : 0;
+      this.sideCoverPivot.rotation.y = this.doorProgress * DOOR_OPEN_ANGLE_RAD;
 
       for (const entry of this.parts.values()) {
         const atRemovedSpot = isFaultyRemoved && entry.id === job.faultyPart;
@@ -739,15 +862,17 @@ export class PcWorkbenchRig {
           slot.mesh.position.copy(faultyEntry.homePos);
           slot.mesh.rotation.x = faultyEntry.baseRotX;
           slot.mesh.scale.setScalar(1);
+          slot.hitboxMesh.visible = false;
         } else {
           slot.mesh.position.copy(slot.basePos);
           slot.mesh.rotation.x = -Math.PI / 2;
-          slot.mesh.scale.setScalar(slot.partId === 'gpu' ? 0.56 : 0.62);
+          slot.mesh.scale.setScalar(getTrayScaleForPart(slot.partId));
+          slot.hitboxMesh.position.set(slot.basePos.x, 0.038, slot.basePos.z);
+          slot.hitboxMesh.visible = slot.mesh.visible;
         }
       }
     }
 
-    // Highlight inspected internal part & dim removed faulty part permanently on ESD mat
     for (const entry of this.parts.values()) {
       const removedDead = isFaultyRemoved && entry.id === job.faultyPart;
       entry.material.color.copy(removedDead ? REMOVED_DEAD_TINT : HEALTHY_TINT_COLOR);
@@ -761,7 +886,6 @@ export class PcWorkbenchRig {
       }
     }
 
-    // Keep installed spare VISIBLE inside the PC bay; highlight selected spare in tray
     for (const slot of this.spareSlots) {
       const option = job.spareOptions[slot.index];
       const installedHere =
@@ -769,6 +893,7 @@ export class PcWorkbenchRig {
         job.installedSpareId !== null &&
         option.spareId === job.installedSpareId;
       slot.mesh.visible = Boolean(option);
+      slot.hitboxMesh.visible = Boolean(option) && !installedHere;
 
       if (installedHere) {
         slot.material.color.copy(slot.goodColor);
@@ -789,7 +914,6 @@ export class PcWorkbenchRig {
       }
     }
 
-    // Show ghost install guide inside empty faulty bay ONLY during part_removed with spare selected
     const showGuide = job.phase === 'part_removed' && job.selectedSpareIndex !== null;
     this.installGuideMesh.visible = showGuide;
     if (showGuide) {
@@ -826,19 +950,19 @@ export class PcWorkbenchRig {
       this.lastPhase === 'part_installed';
     const isFaultyRemoved = this.isFaultyRemovedForPhase(this.lastPhase);
 
-    // 2-phase physical outward-then-upward side cover animation (exact reverse on close)
-    const targetCoverProgress = isCoverOpen ? 1 : 0;
-    if (Math.abs(this.coverProgress - targetCoverProgress) > 0.001) {
-      const step = COVER_SLIDE_SPEED * dtSeconds;
-      if (this.coverProgress < targetCoverProgress) {
-        this.coverProgress = Math.min(targetCoverProgress, this.coverProgress + step);
+    // Smooth left-hinged door swing (exact reverse on close)
+    const targetDoorProgress = isCoverOpen ? 1 : 0;
+    if (Math.abs(this.doorProgress - targetDoorProgress) > 0.001) {
+      const step = DOOR_SWING_SPEED * dtSeconds;
+      if (this.doorProgress < targetDoorProgress) {
+        this.doorProgress = Math.min(targetDoorProgress, this.doorProgress + step);
       } else {
-        this.coverProgress = Math.max(targetCoverProgress, this.coverProgress - step);
+        this.doorProgress = Math.max(targetDoorProgress, this.doorProgress - step);
       }
-      this.applyCoverTransform(this.coverProgress);
+      this.sideCoverPivot.rotation.y = this.doorProgress * DOOR_OPEN_ANGLE_RAD;
     }
 
-    // Original internal PC parts: removed faulty part stays permanently on ESD mat
+    // Original internal PC parts (removed faulty part stays permanently outside door arc on desk)
     for (const entry of this.parts.values()) {
       const atRemoved = isFaultyRemoved && entry.id === job.faultyPart;
       const targetPos = atRemoved ? entry.removedPos : entry.homePos;
@@ -854,7 +978,7 @@ export class PcWorkbenchRig {
       entry.mesh.scale.setScalar(1);
     }
 
-    // Spare parts: selected lifts, wrong bounces back, installed spare ITSELF snaps into faulty bay
+    // Spare parts: selected lifts, wrong shakes back, installed spare ITSELF snaps into faulty bay
     const faultyEntry = this.parts.get(job.faultyPart);
     for (const slot of this.spareSlots) {
       if (!slot.mesh.visible) {
@@ -880,7 +1004,7 @@ export class PcWorkbenchRig {
         continue;
       }
 
-      const trayScale = slot.partId === 'gpu' ? 0.56 : 0.62;
+      const trayScale = getTrayScaleForPart(slot.partId);
       this.tempVec.copy(isSelected ? slot.liftedPos : slot.basePos);
       if (slot.shakeTimer > 0) {
         slot.shakeTimer = Math.max(0, slot.shakeTimer - dtSeconds);
@@ -892,7 +1016,6 @@ export class PcWorkbenchRig {
       slot.mesh.scale.setScalar(nextScale);
     }
 
-    // Fault LED (pulsing red when cover open and faulty part still plugged in)
     if (this.lastPhase === 'cover_open' && faultyEntry) {
       this.faultLedMesh.visible = true;
       this.faultLedMesh.position
@@ -903,12 +1026,10 @@ export class PcWorkbenchRig {
       this.faultLedMesh.visible = false;
     }
 
-    // Ghost install slot pulse
     if (this.installGuideMesh.visible) {
       this.installGuideMat.opacity = 0.24 + Math.sin(this.animTime * 6.0) * 0.14;
     }
 
-    // 3D Power Button glow cue
     if (this.lastPhase === 'cover_closed_after') {
       this.powerButtonMat.color.copy(POWER_READY_COLOR);
       this.powerButtonMat.emissive.copy(POWER_READY_COLOR);
@@ -937,24 +1058,24 @@ export class PcWorkbenchRig {
       return;
     }
 
+    const spareIndex = this.objectToSpareIndex.get(firstHit.object);
+    if (spareIndex !== undefined) {
+      this.eventBus.emit('repair:selectSpare', { spareIndex });
+      return;
+    }
+
     if (firstHit.object === this.powerButtonMesh) {
       this.eventBus.emit('repair:powerOn');
       return;
     }
 
-    if (firstHit.object === this.sideCoverMesh) {
+    if (firstHit.object === this.sideCoverHitbox) {
       this.eventBus.emit('repair:toggleCover');
       return;
     }
 
     if (firstHit.object === this.installGuideMesh && this.activeJob) {
       this.eventBus.emit('repair:installPart', { part: this.activeJob.faultyPart });
-      return;
-    }
-
-    const spareIndex = this.objectToSpareIndex.get(firstHit.object);
-    if (spareIndex !== undefined) {
-      this.eventBus.emit('repair:selectSpare', { spareIndex });
       return;
     }
 

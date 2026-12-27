@@ -271,9 +271,10 @@ body {
   margin-top: auto;
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
 }
 
@@ -307,9 +308,14 @@ body {
   color: #fef3c7;
 }
 
-.hud-debug-btn {
+.hud-reset-btn {
   border-color: rgba(248, 113, 113, 0.75);
   color: #fecaca;
+}
+
+.hud-debug-hitboxes-btn {
+  border-color: rgba(34, 211, 238, 0.75);
+  color: #cffafe;
 }
 
 .hud-debug-story-btn {

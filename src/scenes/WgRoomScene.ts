@@ -151,10 +151,10 @@ export class WgRoomScene extends BaseScene {
   private computeStaticFocusPoses(): void {
     const lookHelper = new PerspectiveCamera();
 
-    // Workbench focus pose (monitor left, PC tower center, spare tray right)
-    this.workbenchFocusPose.position.set(0.72, 1.12, -0.94);
+    // Workbench focus pose (elevated to prevent spare-slot occlusion and frame hinged door + tray)
+    this.workbenchFocusPose.position.set(0.64, 1.26, -0.88);
     lookHelper.position.copy(this.workbenchFocusPose.position);
-    lookHelper.lookAt(0.72, 0.9, -1.76);
+    lookHelper.lookAt(0.64, 0.88, -1.72);
     this.workbenchFocusPose.quaternion.copy(lookHelper.quaternion);
 
     // Calm bedside camera angle for cinematic sleep transition
@@ -841,7 +841,7 @@ export class WgRoomScene extends BaseScene {
 
     // Desk clutter: coffee mug, desk lamp, small parts tray, cables
     const mugGeo = new CylinderGeometry(0.042, 0.038, 0.095, 12);
-    this.staticMatte.addGeometry(mugGeo, '#c94c38', [0.16, 0.808, -1.56]);
+    this.staticMatte.addGeometry(mugGeo, '#c94c38', [-0.54, 0.808, -1.52]);
     mugGeo.dispose();
 
     // Desk lamp on back-right corner (clear of ESD mat)
@@ -1481,6 +1481,9 @@ export class WgRoomScene extends BaseScene {
       const done = this.lerpCameraToward(this.activeFocusPose, dtSeconds);
       if (done) {
         this.focusPhase = 'focused';
+        if (this.activeFocusTarget === 'workbench') {
+          this.pcRig?.runHitboxSelfCheck();
+        }
       }
       return;
     }

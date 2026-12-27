@@ -38,10 +38,12 @@ export class HudRoot {
   private readonly sensitivityValue: HTMLElement;
   private readonly interactButton: HTMLButtonElement;
   private readonly backButton: HTMLButtonElement;
-  private readonly debugResetButton: HTMLButtonElement | null;
+  private readonly resetButton: HTMLButtonElement;
+  private readonly debugHitboxesButton: HTMLButtonElement | null;
   private readonly debugStoryButton: HTMLButtonElement | null;
   private readonly debugNextJobButton: HTMLButtonElement | null;
   private readonly debugClearSaveButton: HTMLButtonElement | null;
+  private hitboxesShown = false;
   private readonly jobChip: HTMLButtonElement;
   private readonly jobChipSummary: HTMLSpanElement;
   private readonly jobChipDetails: HTMLDivElement;
@@ -109,7 +111,7 @@ export class HudRoot {
 
     this.stageBadge = document.createElement('div');
     this.stageBadge.className = 'hud-pill hud-pill-muted';
-    this.stageBadge.innerHTML = '<bdi>Step 1.5</bdi>';
+    this.stageBadge.innerHTML = '<bdi>Step 1.5b</bdi>';
 
     statusGroup.append(this.moneyPill, dayPill, timePill, this.stageBadge);
 
@@ -294,16 +296,24 @@ export class HudRoot {
     this.backButton.hidden = true;
     this.backButton.addEventListener('click', this.handleBackClick);
 
-    bottomDock.append(this.interactButton, this.backButton);
+    this.resetButton = document.createElement('button');
+    this.resetButton.type = 'button';
+    this.resetButton.className = 'hud-action-btn hud-reset-btn';
+    this.resetButton.setAttribute('data-hud-interactive', 'true');
+    this.resetButton.textContent = 'إعادة المهمة';
+    this.resetButton.hidden = true;
+    this.resetButton.addEventListener('click', this.handleResetClick);
+
+    bottomDock.append(this.interactButton, this.backButton, this.resetButton);
 
     if (isDebugModeEnabled()) {
-      this.debugResetButton = document.createElement('button');
-      this.debugResetButton.type = 'button';
-      this.debugResetButton.className = 'hud-action-btn hud-debug-btn';
-      this.debugResetButton.setAttribute('data-hud-interactive', 'true');
-      this.debugResetButton.textContent = 'إعادة المهمة';
-      this.debugResetButton.hidden = true;
-      this.debugResetButton.addEventListener('click', this.handleDebugResetClick);
+      this.debugHitboxesButton = document.createElement('button');
+      this.debugHitboxesButton.type = 'button';
+      this.debugHitboxesButton.className = 'hud-action-btn hud-debug-hitboxes-btn';
+      this.debugHitboxesButton.setAttribute('data-hud-interactive', 'true');
+      this.debugHitboxesButton.textContent = STEP_15_STRINGS.debugShowHitboxesButton;
+      this.debugHitboxesButton.hidden = true;
+      this.debugHitboxesButton.addEventListener('click', this.handleDebugHitboxesClick);
 
       this.debugStoryButton = document.createElement('button');
       this.debugStoryButton.type = 'button';
@@ -326,13 +336,13 @@ export class HudRoot {
       this.debugClearSaveButton.addEventListener('click', this.handleDebugClearSaveClick);
 
       bottomDock.append(
-        this.debugResetButton,
+        this.debugHitboxesButton,
         this.debugStoryButton,
         this.debugNextJobButton,
         this.debugClearSaveButton,
       );
     } else {
-      this.debugResetButton = null;
+      this.debugHitboxesButton = null;
       this.debugStoryButton = null;
       this.debugNextJobButton = null;
       this.debugClearSaveButton = null;
@@ -535,10 +545,14 @@ export class HudRoot {
       isActiveDay && !inFocus && this.currentTarget !== null,
     );
 
-    const hasJob = state.activeRepair !== null;
+    const job = state.activeRepair;
+    const hasJob = job !== null;
+    const hasUnfinishedJob =
+      job !== null && job.phase !== 'boot_success' && job.phase !== 'paid';
     this.backButton.hidden = !isActiveDay || !inFocus;
-    if (this.debugResetButton) {
-      this.debugResetButton.hidden = !inWorkbench || !hasJob;
+    this.resetButton.hidden = !inWorkbench || !hasUnfinishedJob;
+    if (this.debugHitboxesButton) {
+      this.debugHitboxesButton.hidden = !inWorkbench || !hasJob;
     }
     if (this.debugStoryButton) {
       this.debugStoryButton.hidden = !isActiveDay || (inFocus && !inWorkbench);
@@ -691,8 +705,18 @@ export class HudRoot {
     this.eventBus.emit('focus:exit');
   };
 
-  private readonly handleDebugResetClick = (): void => {
+  private readonly handleResetClick = (): void => {
     this.eventBus.emit('repair:reset');
+  };
+
+  private readonly handleDebugHitboxesClick = (): void => {
+    this.hitboxesShown = !this.hitboxesShown;
+    if (this.debugHitboxesButton) {
+      this.debugHitboxesButton.textContent = this.hitboxesShown
+        ? STEP_15_STRINGS.debugHideHitboxesButton
+        : STEP_15_STRINGS.debugShowHitboxesButton;
+    }
+    this.eventBus.emit('repair:toggleHitboxes');
   };
 
   private readonly handleDebugStoryClick = (): void => {
@@ -732,7 +756,8 @@ export class HudRoot {
     this.sensitivityInput.removeEventListener('input', this.handleSensitivityInput);
     this.interactButton.removeEventListener('click', this.handleInteractClick);
     this.backButton.removeEventListener('click', this.handleBackClick);
-    this.debugResetButton?.removeEventListener('click', this.handleDebugResetClick);
+    this.resetButton.removeEventListener('click', this.handleResetClick);
+    this.debugHitboxesButton?.removeEventListener('click', this.handleDebugHitboxesClick);
     this.debugStoryButton?.removeEventListener('click', this.handleDebugStoryClick);
     this.debugNextJobButton?.removeEventListener('click', this.handleDebugNextJobClick);
     this.debugClearSaveButton?.removeEventListener(
