@@ -15,6 +15,7 @@ export interface EventMap {
   'perf:stats': PerfStatsPayload;
   'perf:toggle': undefined;
   'fullscreen:toggle': undefined;
+  'input:reset': undefined;
 }
 
 type EventKey = keyof EventMap;

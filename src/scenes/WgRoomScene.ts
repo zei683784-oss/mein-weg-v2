@@ -18,9 +18,12 @@ import {
   TubeGeometry,
   Vector3,
 } from 'three';
+import type { InputManager } from '../core/InputManager';
 import type { SceneId } from '../data/constants';
+import { PlayerController } from '../systems/PlayerController';
 import { BaseScene } from './BaseScene';
 import { ColorGeometryBatch } from './geometryBatch';
+import { WG_ROOM as ROOM, WG_WINDOW_OPENING as WINDOW_OPENING } from './wgRoomLayout';
 import {
   createClockTexture,
   createEsdMatTexture,
@@ -32,26 +35,8 @@ import {
   createWinterOutsideTexture,
 } from './wgTextures';
 
-const ROOM = {
-  minX: -2.6,
-  maxX: 2.6,
-  minZ: -2.2,
-  maxZ: 2.2,
-  width: 5.2,
-  depth: 4.4,
-  height: 2.8,
-  wallThickness: 0.18,
-} as const;
-
-const WINDOW_OPENING = {
-  minZ: -0.95,
-  maxZ: 0.75,
-  minY: 0.95,
-  maxY: 2.25,
-} as const;
-
 /**
- * Step 1.1 German WG student room built exclusively from primitives and procedural textures.
+ * Step 1.1/1.2 German WG student room built exclusively from primitives and procedural textures.
  * Static geometry is batched per material to keep draw calls well under 60.
  * Interactive anchors are kept as independent named Groups for Steps 1.3 & 1.4:
  * interact_door, interact_bed, interact_workbench, interact_pc_slot, interact_laptop.
@@ -63,22 +48,19 @@ export class WgRoomScene extends BaseScene {
   private readonly staticMatte = new ColorGeometryBatch();
   private readonly staticMetal = new ColorGeometryBatch();
   private readonly staticEmissive = new ColorGeometryBatch();
+  private readonly playerController: PlayerController;
 
   private matteMat!: MeshStandardMaterial;
   private metalMat!: MeshStandardMaterial;
   private emissiveMat!: MeshStandardMaterial;
 
-  // Temporary inspection orbit state (replaced by PlayerController in Step 1.2)
-  private inspectTime = 0;
-
-  public constructor() {
+  public constructor(inputManager: InputManager) {
     super(new Scene());
 
     this.scene.background = new Color('#c9d9ea');
 
-    this.camera = new PerspectiveCamera(56, 16 / 9, 0.08, 40);
-    this.camera.position.set(0.6, 1.58, 1.05);
-    this.camera.lookAt(0.2, 1.05, -0.75);
+    this.camera = new PerspectiveCamera(62, 16 / 9, 0.08, 40);
+    this.playerController = new PlayerController(this.camera, inputManager);
 
     this.initSharedMaterials();
     this.buildLights();
@@ -1228,21 +1210,11 @@ export class WgRoomScene extends BaseScene {
   }
 
   public enter(): void {
-    this.inspectTime = 0;
+    this.playerController.resetPose();
   }
 
   public update(dtSeconds: number): void {
-    // Temporary gentle eye-level sweep strictly inside the open floor area.
-    // Will be replaced by PlayerController + PUBG multi-touch in Step 1.2.
-    this.inspectTime += dtSeconds;
-
-    const angle = -Math.PI * 0.25 + this.inspectTime * 0.18;
-    const camX = Math.cos(angle) * 1.1;
-    const camZ = 0.35 + Math.sin(angle) * 0.85;
-    const camY = 1.58 + Math.sin(this.inspectTime * 0.45) * 0.03;
-
-    this.camera.position.set(camX, camY, camZ);
-    this.camera.lookAt(0.15, 1.02, -0.45);
+    this.playerController.update(dtSeconds);
   }
 
   public resize(width: number, height: number): void {

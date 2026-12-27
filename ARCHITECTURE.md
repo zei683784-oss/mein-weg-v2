@@ -99,6 +99,7 @@ mein-weg-v2/
 | `perf:stats`        | `{ fps: number; drawCalls: number; triangles: number }` | تحديث إحصاءات الأداء المخنّقة (`~4 Hz`) لعرضها في `PerfOverlay`  | 0.2    |
 | `perf:toggle`       | `undefined`                                             | إظهار/إخفاء لوحة مراقبة الأداء                                  | 0.2    |
 | `fullscreen:toggle` | `undefined`                                             | طلب الدخول/الخروج من وضع <bdi>Fullscreen</bdi>                  | 0.2    |
+| `input:reset`       | `undefined`                                             | تصفير فوري للجويستيك وتدوير الكاميرا لمنع علق الحركة            | 1.2    |
 
 ---
 

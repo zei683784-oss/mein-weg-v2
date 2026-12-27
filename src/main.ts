@@ -2,11 +2,13 @@ import './styles/main.css';
 import { Engine } from './core/Engine';
 import { EventBus } from './core/EventBus';
 import { GameLoop } from './core/GameLoop';
+import { InputManager } from './core/InputManager';
 import { SceneManager } from './core/SceneManager';
 import { StateStore } from './core/StateStore';
 import { BootTestScene } from './scenes/BootTestScene';
 import { WgRoomScene } from './scenes/WgRoomScene';
-import { PerfOverlay } from './ui/PerfOverlay';
+import { HudRoot } from './ui/HudRoot';
+import { TouchControls } from './ui/TouchControls';
 
 function bootstrap(): void {
   const appRoot = document.getElementById('app');
@@ -20,12 +22,14 @@ function bootstrap(): void {
 
   const eventBus = new EventBus();
   const stateStore = new StateStore();
+  const inputManager = new InputManager(eventBus);
   const engine = new Engine(viewportLayer);
   const sceneManager = new SceneManager(engine, eventBus, stateStore);
-  const perfOverlay = new PerfOverlay(appRoot, eventBus, stateStore);
+  const touchControls = new TouchControls(appRoot, inputManager, eventBus, stateStore);
+  const hudRoot = new HudRoot(appRoot, eventBus, stateStore);
 
   sceneManager.register('boot', () => new BootTestScene());
-  sceneManager.register('wg-room', () => new WgRoomScene());
+  sceneManager.register('wg-room', () => new WgRoomScene(inputManager));
   engine.setResizeHandler((width, height) => {
     sceneManager.resize(width, height);
   });
@@ -51,9 +55,11 @@ function bootstrap(): void {
     'pagehide',
     () => {
       gameLoop.dispose();
-      perfOverlay.dispose();
+      hudRoot.dispose();
+      touchControls.dispose();
       sceneManager.dispose();
       engine.dispose();
+      inputManager.dispose();
       eventBus.clear();
       stateStore.clearListeners();
     },
