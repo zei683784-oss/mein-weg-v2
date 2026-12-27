@@ -1,4 +1,4 @@
-import { INITIAL_GAME_CONFIG, type SceneId } from '../data/constants';
+import { DAY_CYCLE_CONFIG, INITIAL_GAME_CONFIG, type SceneId } from '../data/constants';
 import {
   buildSpareTrayOptions,
   INITIAL_REPAIR_JOB,
@@ -33,6 +33,8 @@ export type RepairPhase =
   | 'boot_success'
   | 'paid';
 
+export type DayPhase = 'active' | 'sleeping' | 'report';
+
 export interface RepairJobState {
   readonly jobId: string;
   readonly customerName: string;
@@ -66,13 +68,27 @@ export interface DailyLogState {
   readonly completedJobs: readonly CompletedRepairRecord[];
 }
 
+export interface TagesberichtSnapshot {
+  readonly day: number;
+  readonly repairsCompleted: number;
+  readonly totalEarningsEur: number;
+  readonly completedJobs: readonly CompletedRepairRecord[];
+  readonly newBalanceEur: number;
+  readonly hasWaitingCustomer: boolean;
+  readonly waitingCustomerName: string | null;
+  readonly waitingCustomerSource: string | null;
+}
+
 export interface GameState {
   readonly moneyEur: number;
   readonly day: number;
   readonly timeMinutes: number;
   readonly energy: number;
   readonly activeScene: SceneId;
+  readonly dayPhase: DayPhase;
+  readonly reportSnapshot: TagesberichtSnapshot | null;
   readonly repairsCompleted: number;
+  readonly customersToday: number;
   readonly nextRepairSerial: number;
   readonly lastFaultyPart: RepairPartId;
   readonly lastCustomerName: string;
@@ -118,7 +134,10 @@ export function createInitialGameState(): GameState {
     timeMinutes: INITIAL_GAME_CONFIG.startingTimeMinutes,
     energy: INITIAL_GAME_CONFIG.startingEnergy,
     activeScene: 'wg-room',
+    dayPhase: 'active',
+    reportSnapshot: null,
     repairsCompleted: 0,
+    customersToday: 1,
     nextRepairSerial: 2,
     lastFaultyPart: INITIAL_REPAIR_JOB.faultyPart,
     lastCustomerName: INITIAL_REPAIR_JOB.customerName,
@@ -149,6 +168,16 @@ function cloneRepair(repair: RepairJobState | null): RepairJobState | null {
   };
 }
 
+function cloneReport(report: TagesberichtSnapshot | null): TagesberichtSnapshot | null {
+  if (!report) {
+    return null;
+  }
+  return {
+    ...report,
+    completedJobs: report.completedJobs.map((record) => ({ ...record })),
+  };
+}
+
 function cloneState(state: GameState): GameState {
   return {
     moneyEur: state.moneyEur,
@@ -156,7 +185,10 @@ function cloneState(state: GameState): GameState {
     timeMinutes: state.timeMinutes,
     energy: state.energy,
     activeScene: state.activeScene,
+    dayPhase: state.dayPhase,
+    reportSnapshot: cloneReport(state.reportSnapshot),
     repairsCompleted: state.repairsCompleted,
+    customersToday: state.customersToday,
     nextRepairSerial: state.nextRepairSerial,
     lastFaultyPart: state.lastFaultyPart,
     lastCustomerName: state.lastCustomerName,
@@ -207,6 +239,76 @@ export class StateStore {
     this.update((current) => ({
       ...current,
       activeScene: sceneId,
+    }));
+  }
+
+  public setDayPhase(dayPhase: DayPhase): void {
+    if (this.state.dayPhase === dayPhase) {
+      return;
+    }
+
+    this.update((current) => ({
+      ...current,
+      dayPhase,
+    }));
+  }
+
+  public advanceTime(minutes: number): void {
+    if (minutes <= 0) {
+      return;
+    }
+
+    this.update((current) => ({
+      ...current,
+      timeMinutes: Math.min(23 * 60 + 59, current.timeMinutes + Math.round(minutes)),
+    }));
+  }
+
+  public prepareDayReport(): TagesberichtSnapshot {
+    const s = this.state;
+    const waitingJob = s.activeRepair?.phase === 'cover_closed' ? s.activeRepair : null;
+
+    const snapshot: TagesberichtSnapshot = {
+      day: s.day,
+      repairsCompleted: s.dailyLog.repairsCompleted,
+      totalEarningsEur: s.dailyLog.totalEarningsEur,
+      completedJobs: s.dailyLog.completedJobs.map((record) => ({ ...record })),
+      newBalanceEur: s.moneyEur,
+      hasWaitingCustomer: waitingJob !== null,
+      waitingCustomerName: waitingJob ? waitingJob.customerName : null,
+      waitingCustomerSource: waitingJob ? waitingJob.sourceLabel : null,
+    };
+
+    this.update((current) => ({
+      ...current,
+      dayPhase: 'report',
+      reportSnapshot: snapshot,
+    }));
+
+    return snapshot;
+  }
+
+  public startNextDay(
+    nextJob: RepairJobState | null,
+    customersToday: number,
+    nextSerial?: number,
+  ): void {
+    this.update((current) => ({
+      ...current,
+      day: current.day + 1,
+      timeMinutes: DAY_CYCLE_CONFIG.dayStartMinutes,
+      dayPhase: 'active',
+      reportSnapshot: null,
+      customersToday,
+      nextRepairSerial: nextSerial ?? current.nextRepairSerial,
+      lastFaultyPart: nextJob ? nextJob.faultyPart : current.lastFaultyPart,
+      lastCustomerName: nextJob ? nextJob.customerName : current.lastCustomerName,
+      dailyLog: {
+        repairsCompleted: 0,
+        totalEarningsEur: 0,
+        completedJobs: [],
+      },
+      activeRepair: cloneRepair(nextJob),
     }));
   }
 

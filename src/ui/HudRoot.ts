@@ -1,6 +1,8 @@
 import type { EventBus, FocusTarget, InteractTarget } from '../core/EventBus';
 import type { RepairJobState, StateStore } from '../core/StateStore';
+import { STEP_15_STRINGS } from '../data/strings';
 import { PerfOverlay } from './PerfOverlay';
+import { TagesberichtModal } from './TagesberichtModal';
 
 function formatClockMinutes(totalMinutes: number): string {
   const normalized = ((Math.floor(totalMinutes) % 1440) + 1440) % 1440;
@@ -17,10 +19,12 @@ function isDebugModeEnabled(): boolean {
  * Unified DOM HUD (RTL Arabic + <bdi> isolation, safe-area-inset aware, zero backdrop-filter).
  * Hosts status pills, PerfOverlay, sensitivity popover, compact expandable Nebenjob chip,
  * part inspect hint, flying € payout feedback, Focus Back button, laptop overlay, toast,
- * crosshair, and ?debug=1 test controls.
+ * crosshair, sleep fade, Tagesbericht sheet, and ?debug=1 test controls.
  */
 export class HudRoot {
   private readonly root: HTMLDivElement;
+  private readonly sleepFadeOverlay: HTMLDivElement;
+  private readonly tagesberichtModal: TagesberichtModal;
   private readonly moneyPill: HTMLDivElement;
   private readonly moneyValue: HTMLElement;
   private readonly dayValue: HTMLElement;
@@ -37,6 +41,7 @@ export class HudRoot {
   private readonly debugResetButton: HTMLButtonElement | null;
   private readonly debugStoryButton: HTMLButtonElement | null;
   private readonly debugNextJobButton: HTMLButtonElement | null;
+  private readonly debugClearSaveButton: HTMLButtonElement | null;
   private readonly jobChip: HTMLButtonElement;
   private readonly jobChipSummary: HTMLSpanElement;
   private readonly jobChipDetails: HTMLDivElement;
@@ -104,7 +109,7 @@ export class HudRoot {
 
     this.stageBadge = document.createElement('div');
     this.stageBadge.className = 'hud-pill hud-pill-muted';
-    this.stageBadge.innerHTML = '<bdi>Step 1.4c</bdi>';
+    this.stageBadge.innerHTML = '<bdi>Step 1.5</bdi>';
 
     statusGroup.append(this.moneyPill, dayPill, timePill, this.stageBadge);
 
@@ -313,15 +318,24 @@ export class HudRoot {
       this.debugNextJobButton.textContent = 'زبون جديد';
       this.debugNextJobButton.addEventListener('click', this.handleDebugNextJobClick);
 
+      this.debugClearSaveButton = document.createElement('button');
+      this.debugClearSaveButton.type = 'button';
+      this.debugClearSaveButton.className = 'hud-action-btn hud-debug-save-btn';
+      this.debugClearSaveButton.setAttribute('data-hud-interactive', 'true');
+      this.debugClearSaveButton.textContent = STEP_15_STRINGS.debugClearSaveButton;
+      this.debugClearSaveButton.addEventListener('click', this.handleDebugClearSaveClick);
+
       bottomDock.append(
         this.debugResetButton,
         this.debugStoryButton,
         this.debugNextJobButton,
+        this.debugClearSaveButton,
       );
     } else {
       this.debugResetButton = null;
       this.debugStoryButton = null;
       this.debugNextJobButton = null;
+      this.debugClearSaveButton = null;
     }
 
     this.reticle = document.createElement('div');
@@ -339,6 +353,17 @@ export class HudRoot {
       this.reticle,
     );
     mountTarget.appendChild(this.root);
+
+    this.tagesberichtModal = new TagesberichtModal(mountTarget, eventBus, stateStore);
+
+    this.sleepFadeOverlay = document.createElement('div');
+    this.sleepFadeOverlay.className = 'sleep-fade-overlay';
+    this.sleepFadeOverlay.setAttribute('aria-hidden', 'true');
+    const fadeLabel = document.createElement('span');
+    fadeLabel.className = 'sleep-fade-label';
+    fadeLabel.textContent = STEP_15_STRINGS.sleepTransitionLabel;
+    this.sleepFadeOverlay.appendChild(fadeLabel);
+    mountTarget.appendChild(this.sleepFadeOverlay);
 
     this.onFullscreenChangeBound = (): void => {
       this.syncFullscreenLabel();
@@ -495,34 +520,43 @@ export class HudRoot {
   }
 
   private syncInteractionUi(): void {
-    const inFocus = this.currentFocus !== null;
-    const inWorkbench = this.currentFocus === 'workbench';
+    const state = this.stateStore.getState();
+    const isActiveDay = state.dayPhase === 'active';
+    const isSleeping = state.dayPhase === 'sleeping';
 
-    this.reticle.hidden = inFocus;
+    this.sleepFadeOverlay.classList.toggle('sleep-fade-overlay-active', isSleeping);
+
+    const inFocus = this.currentFocus !== null;
+    const inWorkbench = isActiveDay && this.currentFocus === 'workbench';
+
+    this.reticle.hidden = !isActiveDay || inFocus;
     this.reticle.classList.toggle(
       'hud-reticle-active',
-      !inFocus && this.currentTarget !== null,
+      isActiveDay && !inFocus && this.currentTarget !== null,
     );
 
-    const hasJob = this.stateStore.getState().activeRepair !== null;
-    this.backButton.hidden = !inFocus;
+    const hasJob = state.activeRepair !== null;
+    this.backButton.hidden = !isActiveDay || !inFocus;
     if (this.debugResetButton) {
       this.debugResetButton.hidden = !inWorkbench || !hasJob;
     }
     if (this.debugStoryButton) {
-      this.debugStoryButton.hidden = inFocus && !inWorkbench;
+      this.debugStoryButton.hidden = !isActiveDay || (inFocus && !inWorkbench);
     }
     if (this.debugNextJobButton) {
-      this.debugNextJobButton.hidden = inFocus && !inWorkbench;
+      this.debugNextJobButton.hidden = !isActiveDay || (inFocus && !inWorkbench);
+    }
+    if (this.debugClearSaveButton) {
+      this.debugClearSaveButton.hidden = !isActiveDay || (inFocus && !inWorkbench);
     }
     this.jobChip.hidden = !inWorkbench || !hasJob;
-    this.laptopOverlay.hidden = this.currentFocus !== 'laptop';
+    this.laptopOverlay.hidden = !isActiveDay || this.currentFocus !== 'laptop';
 
     if (!inWorkbench) {
       this.partHintChip.hidden = true;
     }
 
-    if (inFocus || !this.currentTarget) {
+    if (!isActiveDay || inFocus || !this.currentTarget) {
       this.interactButton.hidden = true;
       return;
     }
@@ -669,6 +703,10 @@ export class HudRoot {
     this.eventBus.emit('repair:spawnNext');
   };
 
+  private readonly handleDebugClearSaveClick = (): void => {
+    this.eventBus.emit('save:reset');
+  };
+
   public dispose(): void {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
@@ -697,7 +735,13 @@ export class HudRoot {
     this.debugResetButton?.removeEventListener('click', this.handleDebugResetClick);
     this.debugStoryButton?.removeEventListener('click', this.handleDebugStoryClick);
     this.debugNextJobButton?.removeEventListener('click', this.handleDebugNextJobClick);
+    this.debugClearSaveButton?.removeEventListener(
+      'click',
+      this.handleDebugClearSaveClick,
+    );
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    this.tagesberichtModal.dispose();
+    this.sleepFadeOverlay.remove();
     this.perfOverlay.dispose();
     for (const unsub of this.unsubs) {
       unsub();

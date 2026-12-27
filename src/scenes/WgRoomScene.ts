@@ -21,8 +21,9 @@ import {
 } from 'three';
 import type { EventBus, FocusTarget } from '../core/EventBus';
 import type { InputManager } from '../core/InputManager';
-import type { StateStore } from '../core/StateStore';
+import type { DayPhase, StateStore } from '../core/StateStore';
 import type { SceneId } from '../data/constants';
+import { STEP_15_STRINGS } from '../data/strings';
 import { InteractionSystem } from '../systems/InteractionSystem';
 import { PlayerController } from '../systems/PlayerController';
 import { BaseScene } from './BaseScene';
@@ -52,7 +53,7 @@ const FOCUS_POS_EPSILON_SQ = 0.0001;
 const FOCUS_ROT_EPSILON = 0.002;
 
 /**
- * Step 1.1–1.4a German WG student room built exclusively from primitives and procedural textures.
+ * Step 1.1–1.5 German WG student room built exclusively from primitives and procedural textures.
  * Static geometry is batched per material to keep draw calls well under 65.
  * Interactive anchors are kept as independent named Groups registered with InteractionSystem:
  * interact_door, interact_bed, interact_workbench, interact_pc_slot, interact_laptop.
@@ -83,10 +84,19 @@ export class WgRoomScene extends BaseScene {
     position: new Vector3(),
     quaternion: new Quaternion(),
   };
+  private readonly bedRestFocusPose: CameraPose = {
+    position: new Vector3(),
+    quaternion: new Quaternion(),
+  };
+  private readonly reportFocusPose: CameraPose = {
+    position: new Vector3(),
+    quaternion: new Quaternion(),
+  };
 
   private focusPhase: FocusPhase = 'explore';
   private activeFocusTarget: FocusTarget | null = null;
   private activeFocusPose: CameraPose | null = null;
+  private lastDayPhase: DayPhase = 'active';
 
   private matteMat!: MeshStandardMaterial;
   private metalMat!: MeshStandardMaterial;
@@ -109,7 +119,7 @@ export class WgRoomScene extends BaseScene {
     this.playerController = new PlayerController(this.camera, inputManager);
     this.interactionSystem = new InteractionSystem(this.camera, eventBus);
 
-    this.computeWorkbenchFocusPose();
+    this.computeStaticFocusPoses();
 
     this.initSharedMaterials();
     this.buildLights();
@@ -123,20 +133,69 @@ export class WgRoomScene extends BaseScene {
     this.buildInteractiveLaptop();
     this.flushStaticBatches();
 
+    this.lastDayPhase = this.stateStore.getState().dayPhase;
+
     this.unsubs.push(
       this.eventBus.on('focus:exit', () => {
         this.exitFocus();
       }),
+      this.stateStore.select(
+        (state) => state.dayPhase,
+        (nextDayPhase) => {
+          this.handleDayPhaseChanged(nextDayPhase);
+        },
+      ),
     );
   }
 
-  private computeWorkbenchFocusPose(): void {
-    const pos = this.workbenchFocusPose.position.set(0.72, 1.12, -0.94);
-    const target = new Vector3(0.72, 0.9, -1.76);
+  private computeStaticFocusPoses(): void {
     const lookHelper = new PerspectiveCamera();
-    lookHelper.position.copy(pos);
-    lookHelper.lookAt(target);
+
+    // Workbench focus pose (monitor left, PC tower center, spare tray right)
+    this.workbenchFocusPose.position.set(0.72, 1.12, -0.94);
+    lookHelper.position.copy(this.workbenchFocusPose.position);
+    lookHelper.lookAt(0.72, 0.9, -1.76);
     this.workbenchFocusPose.quaternion.copy(lookHelper.quaternion);
+
+    // Calm bedside camera angle for cinematic sleep transition
+    this.bedRestFocusPose.position.set(0.88, 1.05, 0.55);
+    lookHelper.position.copy(this.bedRestFocusPose.position);
+    lookHelper.lookAt(2.05, 0.55, 0.95);
+    this.bedRestFocusPose.quaternion.copy(lookHelper.quaternion);
+
+    // Focus camera aimed cleanly down onto the 3D Tagesbericht notebook on nightstand
+    this.reportFocusPose.position.set(2.12, 0.96, -0.45);
+    lookHelper.position.copy(this.reportFocusPose.position);
+    lookHelper.lookAt(2.2, 0.49, -0.5);
+    this.reportFocusPose.quaternion.copy(lookHelper.quaternion);
+  }
+
+  private handleDayPhaseChanged(nextDayPhase: DayPhase): void {
+    const prev = this.lastDayPhase;
+    this.lastDayPhase = nextDayPhase;
+
+    if (nextDayPhase === 'sleeping') {
+      this.focusPhase = 'explore';
+      this.activeFocusTarget = null;
+      this.activeFocusPose = null;
+      this.eventBus.emit('focus:changed', { target: null });
+      this.camera.position.copy(this.bedRestFocusPose.position);
+      this.camera.quaternion.copy(this.bedRestFocusPose.quaternion);
+      return;
+    }
+
+    if (nextDayPhase === 'report') {
+      this.camera.position.copy(this.reportFocusPose.position);
+      this.camera.quaternion.copy(this.reportFocusPose.quaternion);
+      return;
+    }
+
+    if (prev === 'report') {
+      this.focusPhase = 'explore';
+      this.activeFocusTarget = null;
+      this.activeFocusPose = null;
+      this.playerController.resetPose();
+    }
   }
 
   private cloneTrackedMaterial(base: MeshStandardMaterial): MeshStandardMaterial {
@@ -144,7 +203,10 @@ export class WgRoomScene extends BaseScene {
   }
 
   private enterFocus(target: FocusTarget): void {
-    if (this.focusPhase !== 'explore') {
+    if (
+      this.focusPhase !== 'explore' ||
+      this.stateStore.getState().dayPhase !== 'active'
+    ) {
       return;
     }
 
@@ -895,7 +957,7 @@ export class WgRoomScene extends BaseScene {
       color: '#d4b48c',
     });
 
-    // Nightstand beside the bed
+    // Nightstand beside the bed holding the 3D Tagesbericht notebook & pen
     this.staticMatte.addBox({
       size: [0.46, 0.48, 0.42],
       pos: [2.24, 0.24, -0.52],
@@ -906,15 +968,28 @@ export class WgRoomScene extends BaseScene {
       pos: [2.24, 0.34, -0.735],
       color: '#b48a60',
     });
+    // 3D Tagesbericht notebook base & cream paper sheet
     this.staticMatte.addBox({
-      size: [0.22, 0.04, 0.16],
-      pos: [2.2, 0.5, -0.48],
-      rot: [0, 0.25, 0],
+      size: [0.24, 0.012, 0.32],
+      pos: [2.2, 0.486, -0.5],
+      rot: [0, 0.12, 0],
       color: '#1e3a5f',
     });
     this.staticMatte.addBox({
+      size: [0.215, 0.006, 0.295],
+      pos: [2.2, 0.495, -0.5],
+      rot: [0, 0.12, 0],
+      color: '#f8f5ec',
+    });
+    this.staticMatte.addBox({
+      size: [0.01, 0.01, 0.15],
+      pos: [2.33, 0.492, -0.45],
+      rot: [0, -0.3, 0],
+      color: '#dc2626',
+    });
+    this.staticMatte.addBox({
       size: [0.09, 0.065, 0.045],
-      pos: [2.32, 0.512, -0.62],
+      pos: [2.32, 0.512, -0.66],
       rot: [0, -0.4, 0],
       color: '#334155',
     });
@@ -1115,12 +1190,11 @@ export class WgRoomScene extends BaseScene {
       bedGroup.add(mesh);
       this.interactionSystem.register(
         'interact_bed',
-        'السرير',
+        STEP_15_STRINGS.bedInteractLabel,
         [mesh],
         [bedMatteMat],
         () => {
           this.eventBus.emit('bed:interact');
-          this.eventBus.emit('hud:toast', { message: 'النوم قريباً' });
         },
       );
     }
@@ -1386,9 +1460,16 @@ export class WgRoomScene extends BaseScene {
   }
 
   public update(dtSeconds: number): void {
+    const dayPhase = this.stateStore.getState().dayPhase;
     const inWorkbenchFocus =
-      this.activeFocusTarget === 'workbench' && this.focusPhase === 'focused';
+      dayPhase === 'active' &&
+      this.activeFocusTarget === 'workbench' &&
+      this.focusPhase === 'focused';
     this.pcRig?.update(dtSeconds, inWorkbenchFocus, this.inputManager);
+
+    if (dayPhase !== 'active') {
+      return;
+    }
 
     if (this.focusPhase === 'explore') {
       this.playerController.update(dtSeconds);

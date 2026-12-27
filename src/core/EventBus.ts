@@ -67,6 +67,16 @@ export interface EventMap {
   'repair:reset': undefined;
   'repair:hint': { readonly label: string; readonly part: RepairPartId };
   'story:toggleNebenjob': undefined;
+  'day:sleepRequested': undefined;
+  'day:ended': {
+    readonly day: number;
+    readonly earningsEur: number;
+    readonly repairsCompleted: number;
+  };
+  'report:open': { readonly day: number };
+  'report:close': undefined;
+  'save:written': { readonly schemaVersion: number };
+  'save:reset': undefined;
 }
 
 type EventKey = keyof EventMap;

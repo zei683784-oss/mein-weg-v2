@@ -2,7 +2,6 @@ import type { EventBus } from '../core/EventBus';
 import { createRepairJobState, type StateStore } from '../core/StateStore';
 import {
   generateNextRepairJob,
-  INITIAL_REPAIR_JOB,
   REPAIR_PARTS,
   type RepairPartId,
 } from '../data/repairCatalog';
@@ -26,13 +25,6 @@ export class RepairSystem {
   public constructor(eventBus: EventBus, stateStore: StateStore) {
     this.eventBus = eventBus;
     this.stateStore = stateStore;
-
-    if (
-      !this.stateStore.getState().activeRepair &&
-      this.stateStore.getState().paidJobIds.length === 0
-    ) {
-      this.stateStore.setActiveRepair(createRepairJobState(INITIAL_REPAIR_JOB));
-    }
 
     this.unsubs.push(
       this.eventBus.on('repair:toggleCover', () => {
