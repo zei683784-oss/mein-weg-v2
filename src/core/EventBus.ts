@@ -56,6 +56,7 @@ export interface EventMap {
   'repair:selectSpare': { readonly spareIndex: number };
   'repair:installPart': { readonly part: RepairPartId };
   'repair:powerOn': undefined;
+  'repair:spawnNext': undefined;
   'repair:partRemoved': { readonly part: RepairPartId };
   'repair:partInstalled': { readonly part: RepairPartId };
   'repair:completed': { readonly jobId: string; readonly rewardEur: number };

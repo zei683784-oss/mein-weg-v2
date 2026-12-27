@@ -15,6 +15,7 @@ export interface RepairPartMeta {
 
 export interface SparePartOption {
   readonly index: number;
+  readonly spareId: string;
   readonly part: RepairPartId;
   readonly spec: string;
   readonly label: string;
@@ -173,12 +174,13 @@ export function generateNextRepairJob(
  * 1 exact match + 1 same-type wrong-spec decoy + 3 wrong types.
  */
 export function buildSpareTrayOptions(
+  jobId: string,
   faultyPart: RepairPartId,
   requiredSpec: string,
   wrongSpec: string,
 ): readonly SparePartOption[] {
   const faultyMeta = REPAIR_PARTS[faultyPart];
-  const rawOptions: Omit<SparePartOption, 'index'>[] = [
+  const rawOptions: Omit<SparePartOption, 'index' | 'spareId'>[] = [
     {
       part: faultyPart,
       spec: requiredSpec,
@@ -207,7 +209,6 @@ export function buildSpareTrayOptions(
     });
   }
 
-  // Deterministic simple shuffle seeded by faultyPart + spec length so layout shifts naturally.
   for (let i = rawOptions.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
     const current = rawOptions[i];
@@ -221,5 +222,6 @@ export function buildSpareTrayOptions(
   return rawOptions.map((option, index) => ({
     ...option,
     index,
+    spareId: `${jobId}-spare-${String(index)}`,
   }));
 }

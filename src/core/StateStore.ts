@@ -47,6 +47,7 @@ export interface RepairJobState {
   readonly inspectedPart: RepairPartId | null;
   readonly selectedSpareIndex: number | null;
   readonly installedPart: RepairPartId | null;
+  readonly installedSpareId: string | null;
   readonly installedSpec: string | null;
   readonly spareOptions: readonly SparePartOption[];
 }
@@ -73,6 +74,8 @@ export interface GameState {
   readonly activeScene: SceneId;
   readonly repairsCompleted: number;
   readonly nextRepairSerial: number;
+  readonly lastFaultyPart: RepairPartId;
+  readonly lastCustomerName: string;
   readonly paidJobIds: readonly string[];
   readonly dailyLog: DailyLogState;
   readonly story: StoryFlagsState;
@@ -97,8 +100,10 @@ export function createRepairJobState(template: RepairJobTemplate): RepairJobStat
     inspectedPart: null,
     selectedSpareIndex: null,
     installedPart: null,
+    installedSpareId: null,
     installedSpec: null,
     spareOptions: buildSpareTrayOptions(
+      template.jobId,
       template.faultyPart,
       template.requiredSpec,
       template.wrongSpec,
@@ -115,6 +120,8 @@ export function createInitialGameState(): GameState {
     activeScene: 'wg-room',
     repairsCompleted: 0,
     nextRepairSerial: 2,
+    lastFaultyPart: INITIAL_REPAIR_JOB.faultyPart,
+    lastCustomerName: INITIAL_REPAIR_JOB.customerName,
     paidJobIds: [],
     dailyLog: {
       repairsCompleted: 0,
@@ -151,6 +158,8 @@ function cloneState(state: GameState): GameState {
     activeScene: state.activeScene,
     repairsCompleted: state.repairsCompleted,
     nextRepairSerial: state.nextRepairSerial,
+    lastFaultyPart: state.lastFaultyPart,
+    lastCustomerName: state.lastCustomerName,
     paidJobIds: [...state.paidJobIds],
     dailyLog: {
       repairsCompleted: state.dailyLog.repairsCompleted,
@@ -220,6 +229,8 @@ export class StateStore {
       ...current,
       activeRepair: cloneRepair(repair),
       nextRepairSerial: nextSerial ?? current.nextRepairSerial,
+      lastFaultyPart: repair ? repair.faultyPart : current.lastFaultyPart,
+      lastCustomerName: repair ? repair.customerName : current.lastCustomerName,
     }));
   }
 

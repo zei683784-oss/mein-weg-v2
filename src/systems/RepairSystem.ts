@@ -7,26 +7,30 @@ import {
   type RepairPartId,
 } from '../data/repairCatalog';
 
-const NEXT_JOB_DELAY_MS = 2400;
+const CLEAR_PAID_TABLE_DELAY_MS = 1800;
 
 /**
  * Single authority for PC Nebenjob repair rules & state transitions:
  * cover_closed -> cover_open -> part_removed -> part_installed -> cover_closed_after -> boot_success -> paid
  *
- * Strictly gated by `story.nebenjobUnlocked` in StateStore.
+ * Customer arrivals are tied strictly to the day cycle (Step 1.5) or `?debug=1` (`repair:spawnNext`).
+ * After payout, the workbench empties with no automatic next-job timer.
  * Payout is idempotent by jobId and occurs ONLY via `repair:completed` after `boot_success`.
  */
 export class RepairSystem {
   private readonly eventBus: EventBus;
   private readonly stateStore: StateStore;
   private readonly unsubs: (() => void)[] = [];
-  private nextJobTimerId: number | null = null;
+  private clearPaidTimerId: number | null = null;
 
   public constructor(eventBus: EventBus, stateStore: StateStore) {
     this.eventBus = eventBus;
     this.stateStore = stateStore;
 
-    if (!this.stateStore.getState().activeRepair) {
+    if (
+      !this.stateStore.getState().activeRepair &&
+      this.stateStore.getState().paidJobIds.length === 0
+    ) {
       this.stateStore.setActiveRepair(createRepairJobState(INITIAL_REPAIR_JOB));
     }
 
@@ -52,11 +56,20 @@ export class RepairSystem {
       this.eventBus.on('repair:completed', ({ jobId }) => {
         this.handleCompletedPayout(jobId);
       }),
+      this.eventBus.on('repair:spawnNext', () => {
+        this.spawnNextJob();
+      }),
       this.eventBus.on('repair:reset', () => {
         this.handleDebugReset();
       }),
       this.eventBus.on('story:toggleNebenjob', () => {
         this.handleToggleNebenjob();
+      }),
+      this.eventBus.on('focus:exit', () => {
+        const job = this.stateStore.getState().activeRepair;
+        if (job?.phase === 'paid') {
+          this.clearCompletedWorkbench(false);
+        }
       }),
     );
   }
@@ -65,12 +78,32 @@ export class RepairSystem {
     return this.stateStore.getState().story.nebenjobUnlocked;
   }
 
+  private cancelClearTimer(): void {
+    if (this.clearPaidTimerId !== null) {
+      window.clearTimeout(this.clearPaidTimerId);
+      this.clearPaidTimerId = null;
+    }
+  }
+
+  private clearCompletedWorkbench(showMessage: boolean): void {
+    this.cancelClearTimer();
+    const job = this.stateStore.getState().activeRepair;
+    if (job?.phase !== 'paid') {
+      return;
+    }
+
+    this.stateStore.setActiveRepair(null);
+    this.eventBus.emit('focus:exit');
+    if (showMessage) {
+      this.eventBus.emit('hud:toast', {
+        message: 'لا زبائن الآن، الزبون التالي يوصل لاحقاً',
+      });
+    }
+  }
+
   private handleToggleNebenjob(): void {
     const nextUnlocked = !this.isUnlocked();
-    if (!nextUnlocked && this.nextJobTimerId !== null) {
-      window.clearTimeout(this.nextJobTimerId);
-      this.nextJobTimerId = null;
-    }
+    this.cancelClearTimer();
 
     this.stateStore.setNebenjobUnlocked(nextUnlocked);
     if (!nextUnlocked) {
@@ -89,6 +122,9 @@ export class RepairSystem {
 
     const job = this.stateStore.getState().activeRepair;
     if (!job) {
+      this.eventBus.emit('hud:toast', {
+        message: 'لا زبائن الآن، الزبون التالي يوصل لاحقاً',
+      });
       return;
     }
 
@@ -151,6 +187,22 @@ export class RepairSystem {
       return;
     }
 
+    // Removed faulty part on ESD mat stays non-selectable/non-reinstallable.
+    if (
+      part === job.faultyPart &&
+      (job.phase === 'part_removed' ||
+        job.phase === 'part_installed' ||
+        job.phase === 'cover_closed_after' ||
+        job.phase === 'boot_success' ||
+        job.phase === 'paid')
+    ) {
+      this.eventBus.emit('repair:hint', {
+        label: 'قطعة عاطلة مفكوكة — لا يمكن إعادة تركيبها',
+        part,
+      });
+      return;
+    }
+
     if (job.phase !== 'cover_open' && job.phase !== 'part_removed') {
       return;
     }
@@ -161,7 +213,6 @@ export class RepairSystem {
     }));
 
     const meta = REPAIR_PARTS[part];
-    // Show spec on faulty part so player matches replacement by observation (not guessing).
     const specSuffix = part === job.faultyPart ? ` · ${job.requiredSpec}` : '';
     this.eventBus.emit('repair:hint', {
       label: `${meta.labelAr} (${meta.code}${specSuffix})`,
@@ -228,7 +279,10 @@ export class RepairSystem {
       return;
     }
 
-    // Allow inspecting spare label anytime, but lifting/selecting requires part_removed phase.
+    if (job.installedSpareId === spare.spareId) {
+      return;
+    }
+
     this.eventBus.emit('repair:hint', {
       label: `بديلة: ${spare.label}`,
       part: spare.part,
@@ -314,13 +368,14 @@ export class RepairSystem {
       ...current,
       phase: 'part_installed',
       installedPart: spare.part,
+      installedSpareId: spare.spareId,
       installedSpec: spare.spec,
       selectedSpareIndex: null,
     }));
 
     this.eventBus.emit('repair:partInstalled', { part: spare.part });
     this.eventBus.emit('hud:toast', {
-      message: 'تم تركيب القطعة الصحيحة! أغلق الغطاء الجانبي',
+      message: 'تم تركيب القطعة البديلة الصحيحة! أغلق الغطاء الجانبي',
     });
   }
 
@@ -337,6 +392,7 @@ export class RepairSystem {
     if (
       job.phase !== 'cover_closed_after' ||
       job.installedPart !== job.faultyPart ||
+      job.installedSpareId === null ||
       job.installedSpec !== job.requiredSpec
     ) {
       this.eventBus.emit('repair:failedAttempt', {
@@ -344,7 +400,7 @@ export class RepairSystem {
         part: job.faultyPart,
       });
       this.eventBus.emit('hud:toast', {
-        message: 'لا يمكن الإقلاع قبل تركيب القطعة الصحيحة وإغلاق الغطاء',
+        message: 'لا يمكن الإقلاع قبل تركيب القطعة البديلة الصحيحة وإغلاق الغطاء',
       });
       return;
     }
@@ -367,29 +423,31 @@ export class RepairSystem {
     }
 
     this.eventBus.emit('hud:toast', {
-      message: 'نجح الإقلاع! تم استلام الأجر — جاري تجهيز الزبون التالي',
+      message: 'نجح الإقلاع وتم استلام الأجر!',
     });
 
-    if (this.nextJobTimerId !== null) {
-      window.clearTimeout(this.nextJobTimerId);
-    }
-
-    this.nextJobTimerId = window.setTimeout(() => {
-      this.nextJobTimerId = null;
-      this.spawnNextJob();
-    }, NEXT_JOB_DELAY_MS);
+    // Clear table after brief boot confirmation — do NOT auto-spawn next customer.
+    this.cancelClearTimer();
+    this.clearPaidTimerId = window.setTimeout(() => {
+      this.clearPaidTimerId = null;
+      this.clearCompletedWorkbench(true);
+    }, CLEAR_PAID_TABLE_DELAY_MS);
   }
 
   private spawnNextJob(): void {
     const state = this.stateStore.getState();
     if (!state.story.nebenjobUnlocked) {
+      this.eventBus.emit('hud:toast', { message: 'لا توجد زبائن بعد' });
       return;
     }
 
-    const prevPart = state.activeRepair ? state.activeRepair.faultyPart : 'ram';
-    const prevCustomer = state.activeRepair?.customerName;
+    this.cancelClearTimer();
     const nextSerial = state.nextRepairSerial;
-    const template = generateNextRepairJob(nextSerial, prevPart, prevCustomer);
+    const template = generateNextRepairJob(
+      nextSerial,
+      state.lastFaultyPart,
+      state.lastCustomerName,
+    );
 
     this.stateStore.setActiveRepair(createRepairJobState(template), nextSerial + 1);
     this.eventBus.emit('hud:toast', {
@@ -400,10 +458,10 @@ export class RepairSystem {
   private handleDebugReset(): void {
     const job = this.stateStore.getState().activeRepair;
     if (!job) {
+      this.eventBus.emit('hud:toast', { message: 'لا توجد مهمة حالية لإعادتها' });
       return;
     }
 
-    // Debug reset works ONLY on unfinished jobs and never refunds/re-pays completed jobs.
     if (job.phase === 'boot_success' || job.phase === 'paid') {
       this.eventBus.emit('hud:toast', {
         message: 'المهمة منتهية ومدفوعة — لا يمكن إعادتها',
@@ -417,6 +475,7 @@ export class RepairSystem {
       inspectedPart: null,
       selectedSpareIndex: null,
       installedPart: null,
+      installedSpareId: null,
       installedSpec: null,
     }));
 
@@ -424,10 +483,7 @@ export class RepairSystem {
   }
 
   public dispose(): void {
-    if (this.nextJobTimerId !== null) {
-      window.clearTimeout(this.nextJobTimerId);
-      this.nextJobTimerId = null;
-    }
+    this.cancelClearTimer();
     for (const unsub of this.unsubs) {
       unsub();
     }

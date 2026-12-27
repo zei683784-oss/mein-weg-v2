@@ -120,11 +120,12 @@ mein-weg-v2/
 | `repair:selectSpare`   | `{ spareIndex: number }`                                | اختيار/رفع قطعة بديلة من صندوق قطع الغيار على الطاولة                 | 1.4b   |
 | `repair:installPart`   | `{ part: RepairPartId }`                                | محاولة تركيب القطعة المختارة في مكان العطل داخل الكيس                 | 1.4b   |
 | `repair:powerOn`       | `undefined`                                             | الضغط على زر تشغيل الكيس لاختبار الإقلاع (<bdi>BIOS / Boot</bdi>)     | 1.4b   |
+| `repair:spawnNext`     | `undefined`                                             | وصول الزبون التالي (مرتبط بدورة اليوم في 1.5 أو زر `?debug=1`)        | 1.4c   |
 | `story:toggleNebenjob` | `undefined`                                             | تبديل بوابة `story.nebenjobUnlocked` للاختبار فقط (`?debug=1`)        | 1.4b   |
 
 ### آلة حالات مهمة الصيانة (`activeRepair.phase`)
 
-> مصدر الحقيقة الوحيد في `StateStore` كـ <bdi>JSON</bdi> صافٍ؛ لا تُنفَّذ أي خطوة خارج مرحلتها:
+> مصدر الحقيقة الوحيد في `StateStore` كـ <bdi>JSON</bdi> صافٍ؛ لا تُنفَّذ أي خطوة خارج مرحلتها. **وصول الزبائن مرتبط بدورة اليوم لا بمؤقت حقيقي** (تُفرغ الطاولة بعد الدفع، ويصل الزبون التالي مع اليوم الجديد في الخطوة 1.5 أو عبر `repair:spawnNext` خلف `?debug=1`).
 
 `cover_closed` → `cover_open` → `part_removed` → `part_installed` → `cover_closed_after` → `boot_success` → `paid`
 

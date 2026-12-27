@@ -36,6 +36,7 @@ export class HudRoot {
   private readonly backButton: HTMLButtonElement;
   private readonly debugResetButton: HTMLButtonElement | null;
   private readonly debugStoryButton: HTMLButtonElement | null;
+  private readonly debugNextJobButton: HTMLButtonElement | null;
   private readonly jobChip: HTMLButtonElement;
   private readonly jobChipSummary: HTMLSpanElement;
   private readonly jobChipDetails: HTMLDivElement;
@@ -103,7 +104,7 @@ export class HudRoot {
 
     this.stageBadge = document.createElement('div');
     this.stageBadge.className = 'hud-pill hud-pill-muted';
-    this.stageBadge.innerHTML = '<bdi>Step 1.4b</bdi>';
+    this.stageBadge.innerHTML = '<bdi>Step 1.4c</bdi>';
 
     statusGroup.append(this.moneyPill, dayPill, timePill, this.stageBadge);
 
@@ -305,10 +306,22 @@ export class HudRoot {
       this.debugStoryButton.setAttribute('data-hud-interactive', 'true');
       this.debugStoryButton.addEventListener('click', this.handleDebugStoryClick);
 
-      bottomDock.append(this.debugResetButton, this.debugStoryButton);
+      this.debugNextJobButton = document.createElement('button');
+      this.debugNextJobButton.type = 'button';
+      this.debugNextJobButton.className = 'hud-action-btn hud-debug-next-btn';
+      this.debugNextJobButton.setAttribute('data-hud-interactive', 'true');
+      this.debugNextJobButton.textContent = 'زبون جديد';
+      this.debugNextJobButton.addEventListener('click', this.handleDebugNextJobClick);
+
+      bottomDock.append(
+        this.debugResetButton,
+        this.debugStoryButton,
+        this.debugNextJobButton,
+      );
     } else {
       this.debugResetButton = null;
       this.debugStoryButton = null;
+      this.debugNextJobButton = null;
     }
 
     this.reticle = document.createElement('div');
@@ -387,6 +400,7 @@ export class HudRoot {
       ),
       this.stateStore.subscribe((next) => {
         this.syncRepairCard(next.activeRepair);
+        this.syncInteractionUi();
       }),
       this.eventBus.on('fullscreen:toggle', () => {
         this.toggleFullscreen();
@@ -490,14 +504,18 @@ export class HudRoot {
       !inFocus && this.currentTarget !== null,
     );
 
+    const hasJob = this.stateStore.getState().activeRepair !== null;
     this.backButton.hidden = !inFocus;
     if (this.debugResetButton) {
-      this.debugResetButton.hidden = !inWorkbench;
+      this.debugResetButton.hidden = !inWorkbench || !hasJob;
     }
     if (this.debugStoryButton) {
       this.debugStoryButton.hidden = inFocus && !inWorkbench;
     }
-    this.jobChip.hidden = !inWorkbench;
+    if (this.debugNextJobButton) {
+      this.debugNextJobButton.hidden = inFocus && !inWorkbench;
+    }
+    this.jobChip.hidden = !inWorkbench || !hasJob;
     this.laptopOverlay.hidden = this.currentFocus !== 'laptop';
 
     if (!inWorkbench) {
@@ -647,6 +665,10 @@ export class HudRoot {
     this.eventBus.emit('story:toggleNebenjob');
   };
 
+  private readonly handleDebugNextJobClick = (): void => {
+    this.eventBus.emit('repair:spawnNext');
+  };
+
   public dispose(): void {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
@@ -674,6 +696,7 @@ export class HudRoot {
     this.backButton.removeEventListener('click', this.handleBackClick);
     this.debugResetButton?.removeEventListener('click', this.handleDebugResetClick);
     this.debugStoryButton?.removeEventListener('click', this.handleDebugStoryClick);
+    this.debugNextJobButton?.removeEventListener('click', this.handleDebugNextJobClick);
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
     this.perfOverlay.dispose();
     for (const unsub of this.unsubs) {

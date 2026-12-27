@@ -48,9 +48,11 @@ interface SpareSlotEntry {
   readonly baseColor: Color;
   readonly decoyColor: Color;
   readonly goodColor: Color;
+  spareId: string;
   partId: RepairPartId;
   isWrongSpecDecoy: boolean;
   shakeTimer: number;
+  snapPulseTimer: number;
 }
 
 const INSPECT_HIGHLIGHT_COLOR = new Color('#38bdf8');
@@ -60,8 +62,11 @@ const FAULT_LED_BASE_COLOR = new Color('#ef4444');
 const POWER_READY_COLOR = new Color('#38bdf8');
 const POWER_ON_COLOR = new Color('#22c55e');
 const POWER_IDLE_COLOR = new Color('#64748b');
+const HEALTHY_TINT_COLOR = new Color('#ffffff');
+const REMOVED_DEAD_TINT = new Color('#8c96a3');
 
 const ANIM_SPEED = 7.6;
+const COVER_SLIDE_SPEED = 2.6;
 const SHAKE_DURATION = 0.36;
 const SNAP_PULSE_DURATION = 0.28;
 const SPARE_SLOT_COUNT = 5;
@@ -84,6 +89,8 @@ function createMergedGeometry(
  * Reusable 3D PC tower, side cover, 4 internal components, 3D power button,
  * compact BIOS boot monitor (single reused CanvasTexture), ghost install target,
  * and 5-slot Spare Parts Tray reusing pre-built geometries across all jobs.
+ * Removed faulty parts remain permanently on the ESD mat; installed spare meshes
+ * themselves move and snap into the PC bay (strict identity separation).
  * Zero direct DOM pointer listeners; all gestures come from InputManager.
  */
 export class PcWorkbenchRig {
@@ -108,8 +115,7 @@ export class PcWorkbenchRig {
   private readonly unsubs: (() => void)[] = [];
 
   private readonly sideCoverMesh: Mesh;
-  private readonly coverClosedPos = new Vector3(0, 0.176, 0.002);
-  private readonly coverOpenPos = new Vector3(-0.02, 0.24, -0.23);
+  private coverProgress = 0;
 
   private readonly faultLedMesh: Mesh;
   private readonly faultLedMat: MeshStandardMaterial;
@@ -356,7 +362,7 @@ export class PcWorkbenchRig {
       throw new Error('Failed to build PC side cover mesh');
     }
     this.sideCoverMesh = coverMesh;
-    this.sideCoverMesh.position.copy(this.coverClosedPos);
+    this.applyCoverTransform(0);
     this.group.add(this.sideCoverMesh);
     this.focusTargets.push(this.sideCoverMesh);
     this.exploreRaycastMeshes.push(this.sideCoverMesh);
@@ -425,9 +431,11 @@ export class PcWorkbenchRig {
         baseColor: new Color('#ffffff'),
         decoyColor: new Color('#d6b87c'),
         goodColor: new Color('#bbf7d0'),
+        spareId: '',
         partId: 'ram',
         isWrongSpecDecoy: false,
         shakeTimer: 0,
+        snapPulseTimer: 0,
       });
     }
 
@@ -489,13 +497,38 @@ export class PcWorkbenchRig {
           }
         }
       }),
-      this.eventBus.on('repair:partInstalled', ({ part }) => {
-        const entry = this.parts.get(part);
-        if (entry) {
-          entry.snapPulseTimer = SNAP_PULSE_DURATION;
+      this.eventBus.on('repair:partInstalled', () => {
+        const installedId = this.activeJob?.installedSpareId;
+        if (!installedId) {
+          return;
+        }
+        for (const slot of this.spareSlots) {
+          if (slot.spareId === installedId) {
+            slot.snapPulseTimer = SNAP_PULSE_DURATION;
+            break;
+          }
         }
       }),
     );
+  }
+
+  /**
+   * Physically valid 2-phase cover path (exact reverse when closing):
+   * - progress 0.00 -> 0.45: pull straight OUTWARD (+Z) clearing case and all parts
+   * - progress 0.45 -> 1.00: lift straight UP above tower top and power button
+   */
+  private applyCoverTransform(progress: number): void {
+    const p = Math.max(0, Math.min(1, progress));
+    if (p <= 0.45) {
+      const t = p / 0.45;
+      this.sideCoverMesh.position.set(0, 0.176, 0.002 + t * 0.16);
+      this.sideCoverMesh.rotation.x = 0;
+      return;
+    }
+
+    const t = (p - 0.45) / 0.55;
+    this.sideCoverMesh.position.set(0, 0.176 + t * 0.348, 0.162 - t * 0.022);
+    this.sideCoverMesh.rotation.x = -t * 0.32;
   }
 
   private drawMonitorScreen(mode: 'idle' | 'ok'): void {
@@ -622,19 +655,35 @@ export class PcWorkbenchRig {
       }
       if (!option) {
         slot.mesh.visible = false;
+        slot.spareId = '';
         continue;
       }
 
       slot.mesh.visible = true;
+      slot.spareId = option.spareId;
       slot.partId = option.part;
       slot.isWrongSpecDecoy = option.isWrongSpecDecoy;
+      slot.shakeTimer = 0;
+      slot.snapPulseTimer = 0;
       // Swap geometry in place — zero new geometries or allocations across jobs.
       slot.mesh.geometry = this.partGeometries[option.part];
       slot.mesh.scale.setScalar(option.part === 'gpu' ? 0.56 : 0.62);
+      slot.mesh.position.copy(slot.basePos);
+      slot.mesh.rotation.x = -Math.PI / 2;
       slot.material.color.copy(
         option.isWrongSpecDecoy ? slot.decoyColor : slot.baseColor,
       );
     }
+  }
+
+  private isFaultyRemovedForPhase(phase: RepairPhase): boolean {
+    return (
+      phase === 'part_removed' ||
+      phase === 'part_installed' ||
+      phase === 'cover_closed_after' ||
+      phase === 'boot_success' ||
+      phase === 'paid'
+    );
   }
 
   private syncFromState(
@@ -642,11 +691,14 @@ export class PcWorkbenchRig {
     snapImmediately: boolean,
   ): void {
     const unlocked = state.story.nebenjobUnlocked;
-    this.group.visible = unlocked;
-
     const job = state.activeRepair;
     this.activeJob = job;
+    this.group.visible = unlocked && job !== null;
+
     if (!job) {
+      this.lastJobId = null;
+      this.faultLedMesh.visible = false;
+      this.installGuideMesh.visible = false;
       return;
     }
 
@@ -662,26 +714,45 @@ export class PcWorkbenchRig {
       job.phase === 'cover_open' ||
       job.phase === 'part_removed' ||
       job.phase === 'part_installed';
-    const isFaultyRemoved = job.phase === 'part_removed';
+    const isFaultyRemoved = this.isFaultyRemovedForPhase(job.phase);
     const isBooted = job.phase === 'boot_success' || job.phase === 'paid';
 
     this.drawMonitorScreen(isBooted ? 'ok' : 'idle');
 
     if (snapImmediately || jobChanged) {
-      this.sideCoverMesh.position.copy(
-        isCoverOpen ? this.coverOpenPos : this.coverClosedPos,
-      );
+      this.coverProgress = isCoverOpen ? 1 : 0;
+      this.applyCoverTransform(this.coverProgress);
+
       for (const entry of this.parts.values()) {
         const atRemovedSpot = isFaultyRemoved && entry.id === job.faultyPart;
         entry.mesh.position.copy(atRemovedSpot ? entry.removedPos : entry.homePos);
         entry.mesh.rotation.x = atRemovedSpot ? entry.removedRotX : entry.baseRotX;
         entry.mesh.scale.setScalar(1);
+        entry.material.color.copy(atRemovedSpot ? REMOVED_DEAD_TINT : HEALTHY_TINT_COLOR);
+      }
+
+      const faultyEntry = this.parts.get(job.faultyPart);
+      for (const slot of this.spareSlots) {
+        const installedHere =
+          job.installedSpareId !== null && slot.spareId === job.installedSpareId;
+        if (installedHere && faultyEntry) {
+          slot.mesh.position.copy(faultyEntry.homePos);
+          slot.mesh.rotation.x = faultyEntry.baseRotX;
+          slot.mesh.scale.setScalar(1);
+        } else {
+          slot.mesh.position.copy(slot.basePos);
+          slot.mesh.rotation.x = -Math.PI / 2;
+          slot.mesh.scale.setScalar(slot.partId === 'gpu' ? 0.56 : 0.62);
+        }
       }
     }
 
-    // Highlight inspected part inside PC
+    // Highlight inspected internal part & dim removed faulty part permanently on ESD mat
     for (const entry of this.parts.values()) {
-      if (isCoverOpen && job.inspectedPart === entry.id) {
+      const removedDead = isFaultyRemoved && entry.id === job.faultyPart;
+      entry.material.color.copy(removedDead ? REMOVED_DEAD_TINT : HEALTHY_TINT_COLOR);
+
+      if (isCoverOpen && !removedDead && job.inspectedPart === entry.id) {
         entry.material.emissive.copy(INSPECT_HIGHLIGHT_COLOR);
         entry.material.emissiveIntensity = INSPECT_HIGHLIGHT_INTENSITY;
       } else {
@@ -690,24 +761,36 @@ export class PcWorkbenchRig {
       }
     }
 
-    // Highlight selected spare slot & hide installed matching spare from tray
+    // Keep installed spare VISIBLE inside the PC bay; highlight selected spare in tray
     for (const slot of this.spareSlots) {
       const option = job.spareOptions[slot.index];
-      const consumedByInstall =
-        job.installedPart === option?.part && job.installedSpec === option.spec;
-      slot.mesh.visible = Boolean(option) && !consumedByInstall;
+      const installedHere =
+        option !== undefined &&
+        job.installedSpareId !== null &&
+        option.spareId === job.installedSpareId;
+      slot.mesh.visible = Boolean(option);
 
-      if (job.selectedSpareIndex === slot.index && !consumedByInstall) {
+      if (installedHere) {
+        slot.material.color.copy(slot.goodColor);
+        slot.material.emissive.set('#000000');
+        slot.material.emissiveIntensity = 0;
+      } else if (job.selectedSpareIndex === slot.index) {
+        slot.material.color.copy(
+          slot.isWrongSpecDecoy ? slot.decoyColor : slot.baseColor,
+        );
         slot.material.emissive.copy(SPARE_SELECTED_COLOR);
         slot.material.emissiveIntensity = 0.35;
       } else {
+        slot.material.color.copy(
+          slot.isWrongSpecDecoy ? slot.decoyColor : slot.baseColor,
+        );
         slot.material.emissive.set('#000000');
         slot.material.emissiveIntensity = 0;
       }
     }
 
-    // Show ghost install guide inside empty faulty bay when a spare is selected
-    const showGuide = isFaultyRemoved && job.selectedSpareIndex !== null;
+    // Show ghost install guide inside empty faulty bay ONLY during part_removed with spare selected
+    const showGuide = job.phase === 'part_removed' && job.selectedSpareIndex !== null;
     this.installGuideMesh.visible = showGuide;
     if (showGuide) {
       const faultyEntry = this.parts.get(job.faultyPart);
@@ -741,13 +824,21 @@ export class PcWorkbenchRig {
       this.lastPhase === 'cover_open' ||
       this.lastPhase === 'part_removed' ||
       this.lastPhase === 'part_installed';
-    const isFaultyRemoved = this.lastPhase === 'part_removed';
+    const isFaultyRemoved = this.isFaultyRemovedForPhase(this.lastPhase);
 
-    // Side cover animation
-    const targetCover = isCoverOpen ? this.coverOpenPos : this.coverClosedPos;
-    this.sideCoverMesh.position.lerp(targetCover, alpha);
+    // 2-phase physical outward-then-upward side cover animation (exact reverse on close)
+    const targetCoverProgress = isCoverOpen ? 1 : 0;
+    if (Math.abs(this.coverProgress - targetCoverProgress) > 0.001) {
+      const step = COVER_SLIDE_SPEED * dtSeconds;
+      if (this.coverProgress < targetCoverProgress) {
+        this.coverProgress = Math.min(targetCoverProgress, this.coverProgress + step);
+      } else {
+        this.coverProgress = Math.max(targetCoverProgress, this.coverProgress - step);
+      }
+      this.applyCoverTransform(this.coverProgress);
+    }
 
-    // Internal PC parts animation + shake + snap pop pulse
+    // Original internal PC parts: removed faulty part stays permanently on ESD mat
     for (const entry of this.parts.values()) {
       const atRemoved = isFaultyRemoved && entry.id === job.faultyPart;
       const targetPos = atRemoved ? entry.removedPos : entry.homePos;
@@ -760,41 +851,54 @@ export class PcWorkbenchRig {
       }
       entry.mesh.position.lerp(this.tempVec, alpha);
       entry.mesh.rotation.x += (targetRotX - entry.mesh.rotation.x) * alpha;
-
-      if (entry.snapPulseTimer > 0) {
-        entry.snapPulseTimer = Math.max(0, entry.snapPulseTimer - dtSeconds);
-        const pulse =
-          1 + Math.sin((entry.snapPulseTimer / SNAP_PULSE_DURATION) * Math.PI) * 0.14;
-        entry.mesh.scale.setScalar(pulse);
-      } else {
-        entry.mesh.scale.setScalar(1);
-      }
+      entry.mesh.scale.setScalar(1);
     }
 
-    // Spare tray slots lift & wrong-choice shake
+    // Spare parts: selected lifts, wrong bounces back, installed spare ITSELF snaps into faulty bay
+    const faultyEntry = this.parts.get(job.faultyPart);
     for (const slot of this.spareSlots) {
       if (!slot.mesh.visible) {
         continue;
       }
-      const isSelected = job.selectedSpareIndex === slot.index;
+      const installedHere =
+        job.installedSpareId !== null && slot.spareId === job.installedSpareId;
+      const isSelected = !installedHere && job.selectedSpareIndex === slot.index;
+
+      if (installedHere && faultyEntry) {
+        slot.mesh.position.lerp(faultyEntry.homePos, alpha);
+        slot.mesh.rotation.x += (faultyEntry.baseRotX - slot.mesh.rotation.x) * alpha;
+
+        if (slot.snapPulseTimer > 0) {
+          slot.snapPulseTimer = Math.max(0, slot.snapPulseTimer - dtSeconds);
+          const pulse =
+            1 + Math.sin((slot.snapPulseTimer / SNAP_PULSE_DURATION) * Math.PI) * 0.14;
+          slot.mesh.scale.setScalar(pulse);
+        } else {
+          const nextScale = slot.mesh.scale.x + (1 - slot.mesh.scale.x) * alpha;
+          slot.mesh.scale.setScalar(nextScale);
+        }
+        continue;
+      }
+
+      const trayScale = slot.partId === 'gpu' ? 0.56 : 0.62;
       this.tempVec.copy(isSelected ? slot.liftedPos : slot.basePos);
       if (slot.shakeTimer > 0) {
         slot.shakeTimer = Math.max(0, slot.shakeTimer - dtSeconds);
         this.tempVec.x += Math.sin(slot.shakeTimer * 54) * 0.014;
       }
       slot.mesh.position.lerp(this.tempVec, alpha);
+      slot.mesh.rotation.x += (-Math.PI / 2 - slot.mesh.rotation.x) * alpha;
+      const nextScale = slot.mesh.scale.x + (trayScale - slot.mesh.scale.x) * alpha;
+      slot.mesh.scale.setScalar(nextScale);
     }
 
     // Fault LED (pulsing red when cover open and faulty part still plugged in)
-    if (this.lastPhase === 'cover_open') {
-      const faultyEntry = this.parts.get(job.faultyPart);
-      if (faultyEntry) {
-        this.faultLedMesh.visible = true;
-        this.faultLedMesh.position
-          .copy(faultyEntry.mesh.position)
-          .add(faultyEntry.ledOffset);
-        this.faultLedMat.emissiveIntensity = 0.85 + Math.sin(this.animTime * 6.5) * 0.65;
-      }
+    if (this.lastPhase === 'cover_open' && faultyEntry) {
+      this.faultLedMesh.visible = true;
+      this.faultLedMesh.position
+        .copy(faultyEntry.mesh.position)
+        .add(faultyEntry.ledOffset);
+      this.faultLedMat.emissiveIntensity = 0.85 + Math.sin(this.animTime * 6.5) * 0.65;
     } else {
       this.faultLedMesh.visible = false;
     }

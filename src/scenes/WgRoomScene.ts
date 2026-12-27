@@ -148,9 +148,18 @@ export class WgRoomScene extends BaseScene {
       return;
     }
 
-    if (target === 'workbench' && !this.stateStore.getState().story.nebenjobUnlocked) {
-      this.eventBus.emit('hud:toast', { message: 'لا توجد زبائن بعد' });
-      return;
+    if (target === 'workbench') {
+      const state = this.stateStore.getState();
+      if (!state.story.nebenjobUnlocked) {
+        this.eventBus.emit('hud:toast', { message: 'لا توجد زبائن بعد' });
+        return;
+      }
+      if (!state.activeRepair) {
+        this.eventBus.emit('hud:toast', {
+          message: 'لا زبائن الآن، الزبون التالي يوصل لاحقاً',
+        });
+        return;
+      }
     }
 
     this.savedExplorePose.position.copy(this.camera.position);

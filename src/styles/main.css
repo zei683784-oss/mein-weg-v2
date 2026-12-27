@@ -317,6 +317,11 @@ body {
   color: #ede9fe;
 }
 
+.hud-debug-next-btn {
+  border-color: rgba(74, 222, 128, 0.75);
+  color: #dcfce7;
+}
+
 .hud-right-stack {
   display: flex;
   flex-direction: column;
